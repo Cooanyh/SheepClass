@@ -1,0 +1,142 @@
+package com.sheepclass.app.audio
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.roundToInt
+import kotlin.math.sign
+import kotlin.math.sqrt
+import kotlin.math.tanh
+
+data class DspConfig(
+    val maxGain: Float = 6.0f,
+    val noiseGateRms: Float = 50.0f,
+    val targetRms: Float = 3500.0f
+)
+
+/**
+ * Pure Kotlin far-field DSP pipeline:
+ * 1. 80Hz first-order high-pass filter (removes AC hum & desk vibration)
+ * 2. Silence noise-floor protection + adaptive RMS AGC with smooth inter-frame/intra-frame gain interpolation
+ * 3. Soft limiter (prevents clipping distortion on coughs / desk knocks)
+ * 4. Exposes real-time normalized audio level via StateFlow<Float> for waveform visualization
+ */
+class FarFieldDspProcessor(
+    initialConfig: DspConfig = DspConfig(),
+    sampleRate: Int = PcmUtils.SAMPLE_RATE
+) {
+    @Volatile
+    private var config: DspConfig = initialConfig
+
+    private val highPassAlpha: Double = 1.0 / (1.0 + 2.0 * PI * HIGH_PASS_CUTOFF_HZ / sampleRate)
+
+    private var prevInput = 0.0
+    private var prevOutput = 0.0
+    private var currentGain = 1.0
+    private var smoothedLevel = 0.0f
+
+    private val _audioLevelFlow = MutableStateFlow(0.0f)
+    val audioLevelFlow: StateFlow<Float> = _audioLevelFlow.asStateFlow()
+
+    fun updateConfig(newConfig: DspConfig) {
+        config = newConfig.copy(
+            maxGain = newConfig.maxGain.coerceIn(1.0f, 12.0f),
+            noiseGateRms = newConfig.noiseGateRms.coerceIn(5.0f, 500.0f),
+            targetRms = newConfig.targetRms.coerceIn(500.0f, 12000.0f)
+        )
+    }
+
+    fun currentConfig(): DspConfig = config
+
+    fun reset() {
+        prevInput = 0.0
+        prevOutput = 0.0
+        currentGain = 1.0
+        smoothedLevel = 0.0f
+        _audioLevelFlow.value = 0.0f
+    }
+
+    fun processFrame(input: ShortArray): ShortArray {
+        if (input.isEmpty()) return input
+        val cfg = config
+        val n = input.size
+        val hpSamples = DoubleArray(n)
+
+        var sumSquares = 0.0
+        for (i in 0 until n) {
+            val x = input[i].toDouble()
+            val y = highPassAlpha * (prevOutput + x - prevInput)
+            prevInput = x
+            prevOutput = y
+            hpSamples[i] = y
+            sumSquares += y * y
+        }
+
+        val inputRms = sqrt(sumSquares / n)
+        val maxGainDouble = cfg.maxGain.coerceIn(1.0f, 12.0f).toDouble()
+
+        val desiredGain = if (inputRms < cfg.noiseGateRms.toDouble()) {
+            1.0
+        } else {
+            (cfg.targetRms.toDouble() / inputRms).coerceIn(0.5, maxGainDouble)
+        }
+
+        // Fast attack when attenuating loud peaks, smooth release when boosting far-field speech
+        val envelopeAlpha = if (desiredGain < currentGain) GAIN_ATTACK_ALPHA else GAIN_RELEASE_ALPHA
+        val nextGain = currentGain + envelopeAlpha * (desiredGain - currentGain)
+
+        val output = ShortArray(n)
+        var outSumSquares = 0.0
+
+        for (i in 0 until n) {
+            val t = i.toDouble() / n
+            val sampleGain = currentGain + (nextGain - currentGain) * t
+            val amplified = hpSamples[i] * sampleGain
+            val limited = softLimit(amplified)
+            outSumSquares += limited * limited
+            output[i] = limited.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+
+        currentGain = nextGain
+
+        val outputRms = sqrt(outSumSquares / n)
+        updateAudioLevel(outputRms)
+
+        return output
+    }
+
+    private fun softLimit(sample: Double): Double {
+        val absVal = abs(sample)
+        if (absVal <= SOFT_LIMIT_THRESHOLD) {
+            return sample
+        }
+        val headroom = SOFT_LIMIT_CEILING - SOFT_LIMIT_THRESHOLD
+        val compressed = SOFT_LIMIT_THRESHOLD + headroom * tanh((absVal - SOFT_LIMIT_THRESHOLD) / headroom)
+        return sign(sample) * compressed
+    }
+
+    private fun updateAudioLevel(rms: Double) {
+        val normalized = if (rms <= LEVEL_FLOOR_RMS) {
+            0.0f
+        } else {
+            val logRatio = ln(rms / LEVEL_FLOOR_RMS) / ln(LEVEL_CEILING_RMS / LEVEL_FLOOR_RMS)
+            logRatio.toFloat().coerceIn(0.0f, 1.0f)
+        }
+        val smoothAlpha = if (normalized > smoothedLevel) 0.55f else 0.25f
+        smoothedLevel += smoothAlpha * (normalized - smoothedLevel)
+        _audioLevelFlow.value = smoothedLevel.coerceIn(0.0f, 1.0f)
+    }
+
+    companion object {
+        private const val HIGH_PASS_CUTOFF_HZ = 80.0
+        private const val GAIN_ATTACK_ALPHA = 0.45
+        private const val GAIN_RELEASE_ALPHA = 0.15
+        private const val SOFT_LIMIT_THRESHOLD = 26_000.0
+        private const val SOFT_LIMIT_CEILING = 32_000.0
+        private const val LEVEL_FLOOR_RMS = 25.0
+        private const val LEVEL_CEILING_RMS = 9_000.0
+    }
+}
