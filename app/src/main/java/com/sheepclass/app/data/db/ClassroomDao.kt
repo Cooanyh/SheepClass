@@ -92,6 +92,9 @@ interface ClassroomDao {
     @Query("UPDATE transcript_segments SET tag = :tag WHERE id = :segmentId")
     suspend fun updateSegmentTag(segmentId: Long, tag: String)
 
+    @Query("DELETE FROM transcript_segments WHERE id = :segmentId")
+    suspend fun deleteSegmentById(segmentId: Long)
+
     @Query(
         """
         SELECT s.id, s.title, s.createdAt, s.updatedAt, s.durationMs, s.outlineText, s.hotwordsJson, s.isEnded,

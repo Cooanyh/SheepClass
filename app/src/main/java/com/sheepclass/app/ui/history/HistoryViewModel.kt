@@ -141,6 +141,18 @@ class HistoryViewModel(
         }
     }
 
+    fun updateSegmentText(segmentId: Long, newText: String) {
+        viewModelScope.launch {
+            classroomRepository.updateSegmentText(segmentId, newText)
+        }
+    }
+
+    fun deleteSegment(segmentId: Long) {
+        viewModelScope.launch {
+            classroomRepository.deleteSegment(segmentId)
+        }
+    }
+
     fun deleteSession(sessionId: Long) {
         viewModelScope.launch {
             classroomRepository.deleteSession(sessionId)

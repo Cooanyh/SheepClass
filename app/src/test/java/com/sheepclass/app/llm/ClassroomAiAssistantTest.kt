@@ -274,4 +274,57 @@ class ClassroomAiAssistantTest {
         assertEquals("""{"title":"高数","children":[]}""", result.mindMapJson)
         assertEquals(2, server.requestCount)
     }
+
+    @Test
+    fun callChatCompletionRetriesWithoutMaxTokensWhenThinkingExhaustsContent() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"长思考过程耗尽了输出长度..."}}]}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"role":"assistant","content":"## 一、完整整理\n这是直接输出的整理全文。"}}]}"""
+            )
+        )
+
+        val settings = AppSettings(
+            llmEnabled = true,
+            llmBaseUrl = server.url("/api/v3").toString(),
+            llmApiKey = "ark-key-test",
+            llmModel = "deepseek-flash"
+        )
+        val segments = listOf(
+            TranscriptSegmentEntity(
+                id = 1L,
+                sessionId = 1L,
+                sequenceIndex = 0,
+                utteranceKey = "u1",
+                rawText = "今天讲泰勒展开。",
+                startTimeMs = 0L,
+                endTimeMs = 2000L
+            )
+        )
+
+        val result = assistant.generatePostClassArtifacts(
+            settings = settings,
+            sessionTitle = "高等数学",
+            outlineAndHotwords = "泰勒展开",
+            segments = segments,
+            questions = emptyList(),
+            existingPolishedFullText = "",
+            existingClassReportMarkdown = "## 已有汇报",
+            existingMindMapJson = """{"title":"高数","children":[]}"""
+        )
+
+        assertNotNull(result)
+        assertTrue(result!!.polishedFullText.contains("完整整理"))
+        assertEquals(2, server.requestCount)
+
+        val firstReq = server.takeRequest().body.readUtf8()
+        val secondReq = server.takeRequest().body.readUtf8()
+        assertTrue(firstReq.contains("\"max_tokens\":8192"))
+        assertFalse(secondReq.contains("\"max_tokens\""))
+        assertTrue(secondReq.contains("避免冗长思考过程"))
+    }
 }

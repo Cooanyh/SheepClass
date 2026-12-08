@@ -379,6 +379,21 @@ fun SessionDetailScreen(
             onCopy = { text ->
                 copyTextToClipboard(context, text)
                 Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            },
+            onUpdateText = { newText ->
+                viewModel.updateSegmentText(seg.id, newText)
+                selectedSegment = seg.copy(refinedText = newText, isRefined = true)
+            },
+            onAskAi = { text ->
+                selectedTab = 4
+                viewModel.sendChatMessage(
+                    sessionId,
+                    "请结合本节课内容，帮我详细解释这句话：\n「$text」"
+                )
+            },
+            onDelete = {
+                viewModel.deleteSegment(seg.id)
+                selectedSegment = null
             }
         )
     }

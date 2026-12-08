@@ -121,7 +121,7 @@ class ClassroomAiAssistant(
             systemPrompt = QUESTION_RADAR_SYSTEM_PROMPT,
             messages = listOf(ChatMessage(role = "user", content = userPrompt)),
             temperature = 0.0,
-            maxTokens = 420
+            maxTokens = 1200
         ) ?: return@withContext null
 
         parseQuestionAnalysis(raw)
@@ -167,7 +167,7 @@ class ClassroomAiAssistant(
             systemPrompt = FAST_QUESTION_GATE_SYSTEM_PROMPT,
             messages = listOf(ChatMessage(role = "user", content = userPrompt)),
             temperature = 0.0,
-            maxTokens = 120
+            maxTokens = 600
         ) ?: return@withContext null
 
         parseFastQuestionGate(raw)
@@ -204,7 +204,7 @@ class ClassroomAiAssistant(
             systemPrompt = CONFIRMED_QUESTION_ANSWER_SYSTEM_PROMPT,
             messages = listOf(ChatMessage(role = "user", content = userPrompt)),
             temperature = 0.0,
-            maxTokens = 420
+            maxTokens = 1200
         ) ?: return@withContext null
 
         val parsed = parseQuestionAnalysis(raw) ?: return@withContext null
@@ -273,7 +273,7 @@ class ClassroomAiAssistant(
                 systemPrompt = POLISH_FULL_TEXT_SYSTEM_PROMPT,
                 messages = listOf(ChatMessage(role = "user", content = baseInput)),
                 temperature = 0.1,
-                maxTokens = 2400
+                maxTokens = 8192
             )?.let { stripMarkdownCodeFences(it) }.orEmpty()
             executedCalls++
             if (polished.isBlank()) {
@@ -289,7 +289,7 @@ class ClassroomAiAssistant(
                 systemPrompt = CLASS_REPORT_SYSTEM_PROMPT,
                 messages = listOf(ChatMessage(role = "user", content = baseInput)),
                 temperature = 0.2,
-                maxTokens = 1600
+                maxTokens = 4096
             )?.let { stripMarkdownCodeFences(it) }.orEmpty()
             executedCalls++
             if (report.isBlank()) {
@@ -305,7 +305,7 @@ class ClassroomAiAssistant(
                 systemPrompt = MIND_MAP_SYSTEM_PROMPT,
                 messages = listOf(ChatMessage(role = "user", content = baseInput)),
                 temperature = 0.1,
-                maxTokens = 1400
+                maxTokens = 4096
             )
             executedCalls++
             val parsed = rawMap?.let { parseMindMap(it) }
@@ -425,21 +425,21 @@ class ClassroomAiAssistant(
         systemPrompt: String,
         messages: List<ChatMessage>,
         temperature: Double,
-        maxTokens: Int
+        maxTokens: Int?
     ): String? {
         lastErrorMessage = null
         val url = TranscriptRefiner.buildChatCompletionsUrl(settings.llmBaseUrl)
-        val fullMessages = ArrayList<ChatMessage>(messages.size + 1).apply {
+        val baseMessages = ArrayList<ChatMessage>(messages.size + 1).apply {
             add(ChatMessage(role = "system", content = systemPrompt))
             addAll(messages)
         }
 
-        var currentMaxTokens = maxTokens
-        var responseText: String? = null
+        var currentMaxTokens: Int? = maxTokens
+        var currentMessages = baseMessages
         for (attempt in 0..1) {
             val requestPayload = ChatCompletionRequest(
                 model = settings.llmModel.trim(),
-                messages = fullMessages,
+                messages = currentMessages,
                 temperature = temperature,
                 max_tokens = currentMaxTokens
             )
@@ -456,27 +456,31 @@ class ClassroomAiAssistant(
                 return null
             }
 
+            var responseText: String? = null
+            var shouldRetry = false
             try {
-                var shouldRetry = false
                 okHttpClient.newCall(request).execute().use { response ->
                     val code = response.code
                     val rawBody = response.body?.string().orEmpty()
                     if (response.isSuccessful) {
                         responseText = rawBody
-                    } else if (code == 400 && attempt == 0 && currentMaxTokens > 1024) {
-                        currentMaxTokens = minOf(currentMaxTokens, 1024)
-                        shouldRetry = true
+                    } else if (code == 400 && attempt == 0) {
+                        if (currentMaxTokens == null) {
+                            currentMaxTokens = 4096
+                            shouldRetry = true
+                        } else if (currentMaxTokens > 2048) {
+                            currentMaxTokens = 2048
+                            shouldRetry = true
+                        } else {
+                            lastErrorMessage = formatHttpError(code, rawBody)
+                            return null
+                        }
                     } else if (attempt == 0 && code in RETRYABLE_HTTP_CODES) {
                         shouldRetry = true
                     } else {
                         lastErrorMessage = formatHttpError(code, rawBody)
                         return null
                     }
-                }
-                if (responseText != null) break
-                if (shouldRetry) {
-                    delay(900L)
-                    continue
                 }
             } catch (e: IOException) {
                 if (attempt == 0) {
@@ -490,31 +494,46 @@ class ClassroomAiAssistant(
                 }
                 return null
             }
+
+            if (shouldRetry) {
+                delay(900L)
+                continue
+            }
+
+            val finalBody = responseText ?: return null
+            val parsed = runCatching {
+                assistantJson.decodeFromString<ChatCompletionResponse>(finalBody)
+            }.getOrElse {
+                lastErrorMessage = "模型响应格式异常，无法解析"
+                return null
+            }
+
+            val rawContent = parsed.choices.firstOrNull()?.message?.content.orEmpty()
+            val content = stripThinkBlocks(rawContent)
+            if (content.isEmpty()) {
+                if (attempt == 0) {
+                    currentMaxTokens = null
+                    currentMessages = ArrayList<ChatMessage>(messages.size + 1).apply {
+                        add(ChatMessage(role = "system", content = "$systemPrompt\n请直接输出最终结果，避免冗长思考过程。"))
+                        addAll(messages)
+                    }
+                    delay(400L)
+                    continue
+                }
+                lastErrorMessage = "模型返回为空（可能思考内容过长被截断）"
+                return null
+            }
+
+            val promptChars = currentMessages.joinToString("\n") { it.content }
+            val inputTokens = parsed.usage?.prompt_tokens?.takeIf { it > 0L }
+                ?: CostPricingCalculator.estimateTokensFromText(promptChars)
+            val outputTokens = parsed.usage?.completion_tokens?.takeIf { it > 0L }
+                ?: CostPricingCalculator.estimateTokensFromText(content)
+            onUsageRecorded(category, settings, inputTokens, outputTokens)
+
+            return content
         }
-
-        val finalBody = responseText ?: return null
-        val parsed = runCatching {
-            assistantJson.decodeFromString<ChatCompletionResponse>(finalBody)
-        }.getOrElse {
-            lastErrorMessage = "模型响应格式异常，无法解析"
-            return null
-        }
-
-        val rawContent = parsed.choices.firstOrNull()?.message?.content.orEmpty()
-        val content = stripThinkBlocks(rawContent)
-        if (content.isEmpty()) {
-            lastErrorMessage = "模型返回为空（可能思考内容过长被截断）"
-            return null
-        }
-
-        val promptChars = fullMessages.joinToString("\n") { it.content }
-        val inputTokens = parsed.usage?.prompt_tokens?.takeIf { it > 0L }
-            ?: CostPricingCalculator.estimateTokensFromText(promptChars)
-        val outputTokens = parsed.usage?.completion_tokens?.takeIf { it > 0L }
-            ?: CostPricingCalculator.estimateTokensFromText(content)
-        onUsageRecorded(category, settings, inputTokens, outputTokens)
-
-        return content
+        return null
     }
 
     private fun formatHttpError(code: Int, rawBody: String): String {
@@ -554,7 +573,7 @@ class ClassroomAiAssistant(
                 systemPrompt = CATCHUP_SYSTEM_PROMPT,
                 messages = listOf(ChatMessage(role = "user", content = prompt)),
                 temperature = 0.1,
-                maxTokens = 800
+                maxTokens = 2048
             )
         } else {
             null
@@ -567,7 +586,7 @@ class ClassroomAiAssistant(
                 systemPrompt = CATCHUP_SYSTEM_PROMPT,
                 messages = listOf(ChatMessage(role = "user", content = prompt)),
                 temperature = 0.1,
-                maxTokens = 800
+                maxTokens = 2048
             )
         }
 
@@ -616,7 +635,7 @@ class ClassroomAiAssistant(
             systemPrompt = FLASHCARDS_SYSTEM_PROMPT,
             messages = listOf(ChatMessage(role = "user", content = prompt)),
             temperature = 0.2,
-            maxTokens = 1400
+            maxTokens = 4096
         ) ?: return@withContext null
 
         parseFlashcards(raw).takeIf { it.isNotEmpty() }

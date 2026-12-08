@@ -500,6 +500,18 @@ class ClassroomSessionController(
         }
     }
 
+    fun updateSegmentText(segmentId: Long, newText: String) {
+        ioScope.launch {
+            classroomRepository.updateSegmentText(segmentId, newText)
+        }
+    }
+
+    fun deleteSegment(segmentId: Long) {
+        ioScope.launch {
+            classroomRepository.deleteSegment(segmentId)
+        }
+    }
+
     fun release() {
         ioScope.launch {
             lifecycleMutex.withLock {

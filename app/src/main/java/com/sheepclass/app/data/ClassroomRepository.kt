@@ -182,6 +182,17 @@ class ClassroomRepository(
         dao.updateSegmentTag(segmentId, tag)
     }
 
+    suspend fun updateSegmentText(segmentId: Long, newText: String) = withContext(Dispatchers.IO) {
+        val clean = newText.trim()
+        if (clean.isNotEmpty()) {
+            dao.updateRefinedText(segmentId, clean)
+        }
+    }
+
+    suspend fun deleteSegment(segmentId: Long) = withContext(Dispatchers.IO) {
+        dao.deleteSegmentById(segmentId)
+    }
+
     suspend fun deleteSession(sessionId: Long) = withContext(Dispatchers.IO) {
         dao.deleteSessionById(sessionId)
     }

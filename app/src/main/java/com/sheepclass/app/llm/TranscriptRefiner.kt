@@ -25,7 +25,7 @@ data class ChatCompletionRequest(
     val model: String,
     val messages: List<ChatMessage>,
     val temperature: Double = 0.0,
-    val max_tokens: Int = 512
+    val max_tokens: Int? = 512
 )
 
 @Serializable
