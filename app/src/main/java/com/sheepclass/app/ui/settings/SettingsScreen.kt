@@ -1,6 +1,7 @@
 package com.sheepclass.app.ui.settings
 
 import android.content.Intent
+import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
@@ -1748,15 +1749,63 @@ private fun AutomationSystemSheetContent(
     onOpenBatterySettings: () -> Unit,
     onRequestReset: () -> Unit
 ) {
+    val context = LocalContext.current
+    val hasOverlayPermission = Settings.canDrawOverlays(context)
+
     SheepSettingSwitchRow(
         title = "自动识别老师提问并秒答",
-        subtitle = "听见老师提问时，顶部自动弹出简洁救场答案与解析",
+        subtitle = "听见老师提问时（支持跨句拼接与防重复），自动弹出简洁救场答案",
         checked = draft.autoDetectTeacherQuestion,
         onCheckedChange = { onUpdateDraft(draft.copy(autoDetectTeacherQuestion = it)) }
     )
     SheepSettingSwitchRow(
+        title = "后台实时进度与提问提醒",
+        subtitle = "切出应用后，通知栏实时显示转写进度；老师提问时静音弹出秒答（默认开启）",
+        checked = draft.backgroundAssistantEnabled,
+        onCheckedChange = { onUpdateDraft(draft.copy(backgroundAssistantEnabled = it)) }
+    )
+    if (draft.backgroundAssistantEnabled) {
+        SheepSettingSwitchRow(
+            title = "桌面悬浮胶囊与顶部浮卡",
+            subtitle = "退到后台显示可贴边小胶囊与秒答浮卡；未授权限时自动降级为静音顶部横幅",
+            checked = draft.floatingOverlayEnabled,
+            onCheckedChange = { onUpdateDraft(draft.copy(floatingOverlayEnabled = it)) }
+        )
+        if (draft.floatingOverlayEnabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SheepStatusPill(
+                    label = if (hasOverlayPermission) "悬浮窗权限已开启" else "未开悬浮窗（当前用横幅替代）",
+                    active = hasOverlayPermission,
+                    activeColor = StatusConnected,
+                    inactiveColor = MaterialTheme.colorScheme.tertiary
+                )
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                            )
+                        }.onFailure {
+                            Toast.makeText(context, "请在系统设置 -> 权限中开启「显示在其他应用上层」", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    shape = CircleShape
+                ) {
+                    Text(if (hasOverlayPermission) "查看权限" else "去开启", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+    SheepSettingSwitchRow(
         title = "实时错别字与专业术语校对",
-        subtitle = "每 2 句（或停顿 8 秒）后台静默修正同音错字",
+        subtitle = "每 ${draft.refineBatchSize} 句（或停顿 15 秒）后台静默修正同音错字",
         checked = draft.llmEnabled,
         onCheckedChange = { onUpdateDraft(draft.copy(llmEnabled = it)) }
     )

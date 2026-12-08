@@ -12,6 +12,7 @@ import com.sheepclass.app.llm.LlmModelClient
 import com.sheepclass.app.llm.OnlinePricingClient
 import com.sheepclass.app.llm.TranscriptRefiner
 import com.sheepclass.app.update.AppUpdateManager
+import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -67,6 +68,7 @@ class AppContainer(application: Application) {
     val onlinePricingClient = OnlinePricingClient(llmOkHttpClient)
     val appUpdateManager = AppUpdateManager(llmOkHttpClient)
     val localModelManager = LocalModelManager(application.applicationContext, llmOkHttpClient)
+    val isAppInForeground = MutableStateFlow(true)
 
     val sessionController: ClassroomSessionController = ClassroomSessionController(
         appContext = application.applicationContext,

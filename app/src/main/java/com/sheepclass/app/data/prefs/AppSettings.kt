@@ -90,6 +90,8 @@ data class AppSettings(
     val llmEnabled: Boolean = true,
     val autoDetectTeacherQuestion: Boolean = true,
     val autoPostClassSummary: Boolean = true,
+    val backgroundAssistantEnabled: Boolean = true,
+    val floatingOverlayEnabled: Boolean = true,
     val llmProviderId: String = LlmProviderCatalog.DEFAULT_PROVIDER_ID,
     val llmProviderConfigs: Map<String, LlmProviderConfig> = emptyMap(),
     val llmBaseUrl: String = DEFAULT_LLM_BASE_URL,

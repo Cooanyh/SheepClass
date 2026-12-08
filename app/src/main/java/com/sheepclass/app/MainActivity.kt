@@ -48,4 +48,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onStart() {
+        super.onStart()
+        (application as SheepClassApplication).container.isAppInForeground.value = true
+    }
+
+    override fun onStop() {
+        (application as SheepClassApplication).container.isAppInForeground.value = false
+        super.onStop()
+    }
 }

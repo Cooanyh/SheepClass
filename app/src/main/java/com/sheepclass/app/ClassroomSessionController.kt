@@ -25,6 +25,7 @@ import com.sheepclass.app.data.prefs.AppSettings
 import com.sheepclass.app.data.prefs.AsrEngineType
 import com.sheepclass.app.data.prefs.SettingsRepository
 import com.sheepclass.app.llm.ClassroomAiAssistant
+import com.sheepclass.app.llm.RecentQuestionWindow
 import com.sheepclass.app.llm.TranscriptRefiner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +58,7 @@ data class SessionRuntimeState(
     val connectionState: AsrConnectionState = AsrConnectionState.DISCONNECTED,
     val elapsedMs: Long = 0L,
     val draftText: String = "",
+    val latestFinalText: String = "",
     val isSpeechActive: Boolean = false,
     val audioEffectStatus: AudioEffectStatus = AudioEffectStatus(),
     val errorMessage: String? = null,
@@ -116,6 +118,9 @@ class ClassroomSessionController(
     private val refineBufferMutex = Mutex()
     private val checkedQuestionKeys = HashSet<String>()
     private val recentContextSentences = ArrayDeque<String>(6)
+    private val recentTimedUtterances = ArrayDeque<Pair<Long, String>>(4)
+    private val recentCandidateWindow = RecentQuestionWindow()
+    private val answeredQuestionWindow = RecentQuestionWindow()
 
     private val _runtimeState = MutableStateFlow(SessionRuntimeState())
     val runtimeState: StateFlow<SessionRuntimeState> = _runtimeState.asStateFlow()
@@ -188,6 +193,9 @@ class ClassroomSessionController(
             }
             checkedQuestionKeys.clear()
             recentContextSentences.clear()
+            recentTimedUtterances.clear()
+            recentCandidateWindow.clear()
+            answeredQuestionWindow.clear()
         } else {
             reconnectTimeOffsetMs = _runtimeState.value.elapsedMs
         }
@@ -503,6 +511,7 @@ class ClassroomSessionController(
                 recordingState = RecordingState.IDLE,
                 elapsedMs = session.durationMs,
                 draftText = "",
+                latestFinalText = "",
                 isSpeechActive = false,
                 errorMessage = null,
                 activeTeacherQuestion = null,
@@ -679,6 +688,7 @@ class ClassroomSessionController(
                 endTimeMs = endMs,
                 initialTag = if (!utt.isUpdate) pendingTag else SegmentTag.NONE
             )
+            _runtimeState.update { it.copy(latestFinalText = utt.text) }
 
             var batchToRefine: List<TranscriptSegmentEntity>? = null
             var prevContext: String? = null
@@ -712,20 +722,55 @@ class ClassroomSessionController(
                 launchRefineJob(sessionId, batch, prevContext)
             }
 
+            val nowMs = System.currentTimeMillis()
+            while (recentTimedUtterances.isNotEmpty() && nowMs - recentTimedUtterances.first().first > QUESTION_SLIDING_WINDOW_MS) {
+                recentTimedUtterances.removeFirst()
+            }
+            val slidingCandidate = buildString {
+                recentTimedUtterances.takeLast(2).forEach { (_, prev) ->
+                    append(prev.trim())
+                }
+                append(utt.text.trim())
+            }.trim()
+
             if (latestSettings.autoDetectTeacherQuestion &&
                 latestSettings.hasValidLlmCredentials() &&
-                classroomAiAssistant.looksLikeTeacherQuestion(utt.text) &&
+                (classroomAiAssistant.looksLikeTeacherQuestion(utt.text) ||
+                    classroomAiAssistant.looksLikeTeacherQuestion(slidingCandidate)) &&
                 checkedQuestionKeys.add("${utt.utteranceKey}:${utt.text}")
             ) {
-                val contextSnapshot = recentContextSentences.toList()
-                launchQuestionRadarJob(
-                    sessionId = sessionId,
-                    utteranceKey = utt.utteranceKey,
-                    candidateSentence = utt.text,
-                    timestampMs = startMs,
-                    recentContext = contextSnapshot
-                )
+                val targetCandidate = if (classroomAiAssistant.looksLikeTeacherQuestion(utt.text)) {
+                    if (slidingCandidate.length > utt.text.length && recentTimedUtterances.isNotEmpty()) {
+                        slidingCandidate
+                    } else {
+                        utt.text
+                    }
+                } else {
+                    slidingCandidate
+                }
+                val isDup = recentCandidateWindow.isDuplicate(utt.text, nowMs) ||
+                    recentCandidateWindow.isDuplicate(targetCandidate, nowMs) ||
+                    answeredQuestionWindow.isDuplicate(utt.text, nowMs) ||
+                    answeredQuestionWindow.isDuplicate(targetCandidate, nowMs)
+
+                if (!isDup) {
+                    recentCandidateWindow.record(targetCandidate, nowMs)
+                    val contextSnapshot = recentContextSentences.toList()
+                    val recentlyAnsweredSnapshot = answeredQuestionWindow.recentTexts(nowMs)
+                    launchQuestionRadarJob(
+                        sessionId = sessionId,
+                        utteranceKey = utt.utteranceKey,
+                        candidateSentence = targetCandidate,
+                        timestampMs = startMs,
+                        recentContext = contextSnapshot,
+                        recentlyAnswered = recentlyAnsweredSnapshot
+                    )
+                }
             }
+            while (recentTimedUtterances.size >= 3) {
+                recentTimedUtterances.removeFirst()
+            }
+            recentTimedUtterances.addLast(nowMs to utt.text)
             while (recentContextSentences.size >= 5) {
                 recentContextSentences.removeFirst()
             }
@@ -756,10 +801,11 @@ class ClassroomSessionController(
         utteranceKey: String,
         candidateSentence: String,
         timestampMs: Long,
-        recentContext: List<String>
+        recentContext: List<String>,
+        recentlyAnswered: List<String> = emptyList()
     ) {
         val settings = latestSettings
-        if (!settings.hasValidRefineLlmCredentials()) return
+        if (!settings.hasValidLlmCredentials()) return
 
         ioScope.launch {
             _runtimeState.update { it.copy(isAnalyzingQuestion = true) }
@@ -773,14 +819,21 @@ class ClassroomSessionController(
                     settings = settings,
                     outlineAndHotwords = contextText,
                     recentContextSentences = recentContext,
-                    candidateSentence = candidateSentence
+                    candidateSentence = candidateSentence,
+                    recentlyAnsweredQuestions = recentlyAnswered
                 ) ?: return@launch
 
                 if (analysis.isQuestion && analysis.shortAnswer.isNotBlank()) {
+                    val finalQuestionText = analysis.question.ifBlank { candidateSentence }
+                    val nowMs = System.currentTimeMillis()
+                    if (answeredQuestionWindow.isDuplicate(finalQuestionText, nowMs)) {
+                        return@launch
+                    }
+                    answeredQuestionWindow.record(finalQuestionText, nowMs)
                     val savedQuestion = classroomRepository.addTeacherQuestion(
                         sessionId = sessionId,
                         utteranceKey = utteranceKey,
-                        questionText = analysis.question.ifBlank { candidateSentence },
+                        questionText = finalQuestionText,
                         shortAnswer = analysis.shortAnswer.trim(),
                         detailedAnswer = analysis.detailedAnswer.trim(),
                         timestampMs = timestampMs
@@ -887,5 +940,6 @@ class ClassroomSessionController(
 
     companion object {
         private const val REFINE_IDLE_FLUSH_DELAY_MS = 15_000L
+        private const val QUESTION_SLIDING_WINDOW_MS = 15_000L
     }
 }

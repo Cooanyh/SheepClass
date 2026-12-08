@@ -69,7 +69,8 @@ class ClassroomAiAssistant(
         settings: AppSettings,
         outlineAndHotwords: String,
         recentContextSentences: List<String>,
-        candidateSentence: String
+        candidateSentence: String,
+        recentlyAnsweredQuestions: List<String> = emptyList()
     ): TeacherQuestionAnalysis? = withContext(Dispatchers.IO) {
         if (!settings.hasValidLlmCredentials()) return@withContext null
         val userPrompt = buildString {
@@ -82,8 +83,13 @@ class ClassroomAiAssistant(
             } else {
                 recentContextSentences.takeLast(5).forEach { appendLine("- $it") }
             }
+            if (recentlyAnsweredQuestions.isNotEmpty()) {
+                appendLine()
+                appendLine("【最近 3 分钟已回答过的问题（若当前只是重复强调或点名追问同一问题，请务必返回 is_question: false）】")
+                recentlyAnsweredQuestions.takeLast(5).forEach { appendLine("- $it") }
+            }
             appendLine()
-            appendLine("【当前最新一句】")
+            appendLine("【当前最新一句（或跨句拼接片段）】")
             append(candidateSentence.trim())
         }
 

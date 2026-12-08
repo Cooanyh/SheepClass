@@ -79,6 +79,8 @@ class SettingsRepository(context: Context) {
             prefs[Keys.LLM_ENABLED] = settings.llmEnabled
             prefs[Keys.AUTO_DETECT_TEACHER_QUESTION] = settings.autoDetectTeacherQuestion
             prefs[Keys.AUTO_POST_CLASS_SUMMARY] = settings.autoPostClassSummary
+            prefs[Keys.BACKGROUND_ASSISTANT_ENABLED] = settings.backgroundAssistantEnabled
+            prefs[Keys.FLOATING_OVERLAY_ENABLED] = settings.floatingOverlayEnabled
             prefs[Keys.LLM_PROVIDER_ID] = settings.llmProviderId
             val mergedConfigs = settings.llmProviderConfigs.toMutableMap().apply {
                 val existingModels = this[settings.llmProviderId]?.availableModels.orEmpty()
@@ -247,6 +249,8 @@ class SettingsRepository(context: Context) {
             llmEnabled = this[Keys.LLM_ENABLED] ?: true,
             autoDetectTeacherQuestion = this[Keys.AUTO_DETECT_TEACHER_QUESTION] ?: true,
             autoPostClassSummary = this[Keys.AUTO_POST_CLASS_SUMMARY] ?: true,
+            backgroundAssistantEnabled = this[Keys.BACKGROUND_ASSISTANT_ENABLED] ?: true,
+            floatingOverlayEnabled = this[Keys.FLOATING_OVERLAY_ENABLED] ?: true,
             llmProviderId = resolvedProviderId,
             llmProviderConfigs = parsedConfigs,
             llmBaseUrl = resolvedBaseUrl,
@@ -303,6 +307,8 @@ class SettingsRepository(context: Context) {
         val LLM_ENABLED = booleanPreferencesKey("llm_enabled")
         val AUTO_DETECT_TEACHER_QUESTION = booleanPreferencesKey("auto_detect_teacher_question")
         val AUTO_POST_CLASS_SUMMARY = booleanPreferencesKey("auto_post_class_summary")
+        val BACKGROUND_ASSISTANT_ENABLED = booleanPreferencesKey("background_assistant_enabled")
+        val FLOATING_OVERLAY_ENABLED = booleanPreferencesKey("floating_overlay_enabled")
         val LLM_PROVIDER_ID = stringPreferencesKey("llm_provider_id")
         val LLM_PROVIDER_CONFIGS_JSON = stringPreferencesKey("llm_provider_configs_json")
         val LLM_BASE_URL = stringPreferencesKey("llm_base_url")
