@@ -62,7 +62,12 @@ class DashScopeQwenSegmentAsrEngine(
 ) : AsrEngine {
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val segmenter = SmartAudioSegmenter()
+    private val segmenter = SmartAudioSegmenter(
+        minSegmentMs = 700L,
+        softMaxMs = 5_000L,
+        hardMaxMs = 7_000L,
+        overlapFrames = 8
+    )
     private val uploadSemaphore = Semaphore(2)
     private val orderMutex = Mutex()
     private val pendingResults = TreeMap<Long, OrderedResult>()

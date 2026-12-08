@@ -788,15 +788,15 @@ private fun AsrSheetContent(
             )
             PresetModeCard(
                 title = "高精度云端",
-                badge = "约 2–3 毛/半h",
-                description = "阿里云百炼，后排远场更准",
+                badge = "约 3 毛/半h",
+                description = "阿里云百炼，默认 Qwen3 实时逐字",
                 icon = Icons.Rounded.AutoAwesome,
                 selected = isDashScopeSelected,
                 onClick = {
                     val target = if (isDashScopeSelected) {
                         draft.asrEngineType
                     } else {
-                        AsrEngineType.DASHSCOPE_QWEN_SEGMENT
+                        AsrEngineType.DASHSCOPE_REALTIME
                     }
                     onUpdateDraft(draft.copy(asrEngineType = target))
                 },
@@ -882,12 +882,12 @@ private fun AsrSheetContent(
         AsrEngineType.DASHSCOPE_REALTIME -> {
             val isRealtime = draft.asrEngineType == AsrEngineType.DASHSCOPE_REALTIME
             SheepSegmentedControl(
-                items = listOf("省钱按句出字 (约 2 毛/半h)", "逐字实时上屏 (约 3 毛/半h)"),
-                selectedIndex = if (isRealtime) 1 else 0,
+                items = listOf("逐字实时 (推荐 · Qwen3)", "省钱按句出字 (约 2 毛/半h)"),
+                selectedIndex = if (isRealtime) 0 else 1,
                 onSelect = { idx ->
                     onUpdateDraft(
                         draft.copy(
-                            asrEngineType = if (idx == 1) {
+                            asrEngineType = if (idx == 0) {
                                 AsrEngineType.DASHSCOPE_REALTIME
                             } else {
                                 AsrEngineType.DASHSCOPE_QWEN_SEGMENT
@@ -913,7 +913,7 @@ private fun AsrSheetContent(
             ) {
                 if (isRealtime) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("paraformer-realtime-v2", "qwen3-asr-flash-realtime").forEach { modelId ->
+                        listOf("qwen3-asr-flash-realtime", "paraformer-realtime-v2").forEach { modelId ->
                             FilterChip(
                                 selected = draft.asrDashScopeRealtimeModel == modelId,
                                 onClick = { onUpdateDraft(draft.copy(asrDashScopeRealtimeModel = modelId)) },

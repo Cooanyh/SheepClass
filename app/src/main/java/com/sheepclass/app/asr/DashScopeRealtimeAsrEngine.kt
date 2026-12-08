@@ -21,9 +21,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -36,13 +38,19 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Alibaba Cloud DashScope Realtime WebSocket ASR engine (`paraformer-realtime-v2` / `qwen3-asr-flash-realtime`)
- * with transparent idle-silence auto-disconnect and accurate billed audio duration tracking.
+ * Alibaba Cloud DashScope Realtime WebSocket ASR engine.
+ * Supports BOTH:
+ * 1. `qwen3-asr-flash-realtime` (default): OpenAI-Realtime-style JSON protocol on
+ *    `/api-ws/v1/realtime?model=qwen3-asr-flash-realtime` with `session.update` (hotwords + server_vad),
+ *    Base64 `input_audio_buffer.append`, live interim drafts (`text + stash`), and `completed` finalization.
+ * 2. `paraformer-realtime-v2`: DashScope inference duplex protocol (`run-task`, binary PCM, `result-generated`).
+ * Both include transparent idle-silence auto-disconnect and accurate billed audio tracking.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class DashScopeRealtimeAsrEngine(
@@ -73,6 +81,7 @@ class DashScopeRealtimeAsrEngine(
     private var taskStarted: Boolean = false
     private var activeTaskId: String = ""
     private var activeEpoch: Long = 0L
+    private var activeIsQwenRealtime: Boolean = true
     private var reconnectJob: Job? = null
     private var reconnectAttempt: Int = 0
 
@@ -160,14 +169,21 @@ class DashScopeRealtimeAsrEngine(
 
         val ws: WebSocket?
         val taskId: String
+        val isQwen: Boolean
         val canFinish: Boolean
         synchronized(socketLock) {
             ws = activeWebSocket
             taskId = activeTaskId
+            isQwen = activeIsQwenRealtime
             canFinish = taskStarted && ws != null
         }
-        if (canFinish && ws != null && taskId.isNotEmpty()) {
-            runCatching { ws.send(buildFinishTaskJson(taskId)) }
+        if (canFinish && ws != null) {
+            if (isQwen) {
+                runCatching { ws.send(buildQwenCommitJson()) }
+                runCatching { ws.send(buildQwenFinishJson()) }
+            } else if (taskId.isNotEmpty()) {
+                runCatching { ws.send(buildFinishTaskJson(taskId)) }
+            }
             delay(waitForLastMs.coerceIn(100L, 2000L))
         }
         flushBilledAudio()
@@ -194,12 +210,19 @@ class DashScopeRealtimeAsrEngine(
             packetAccumulator.flush()?.let { sendPcmChunkInternal(it) }
             val ws: WebSocket?
             val taskId: String
+            val isQwen: Boolean
             synchronized(socketLock) {
                 ws = activeWebSocket
                 taskId = activeTaskId
+                isQwen = activeIsQwenRealtime
             }
-            if (ws != null && taskId.isNotEmpty()) {
-                runCatching { ws.send(buildFinishTaskJson(taskId)) }
+            if (ws != null) {
+                if (isQwen) {
+                    runCatching { ws.send(buildQwenCommitJson()) }
+                    runCatching { ws.send(buildQwenFinishJson()) }
+                } else if (taskId.isNotEmpty()) {
+                    runCatching { ws.send(buildFinishTaskJson(taskId)) }
+                }
                 delay(400L)
             }
             flushBilledAudio()
@@ -222,15 +245,17 @@ class DashScopeRealtimeAsrEngine(
     private fun sendPcmChunkInternal(pcmBytes: ByteArray) {
         val ws: WebSocket?
         val canSend: Boolean
+        val isQwen: Boolean
         synchronized(socketLock) {
             ws = activeWebSocket
             canSend = taskStarted && ws != null
+            isQwen = activeIsQwenRealtime
             if (!canSend) {
                 pendingAudioBuffer.enqueue(pcmBytes)
             }
         }
         if (canSend && ws != null) {
-            val sent = runCatching { ws.send(ByteString.of(*pcmBytes)) }.getOrDefault(false)
+            val sent = sendAudioPacket(ws, isQwen, pcmBytes)
             if (sent) {
                 billedBytesSinceReport.addAndGet(pcmBytes.size.toLong())
             } else {
@@ -240,6 +265,14 @@ class DashScopeRealtimeAsrEngine(
                 }
                 scheduleReconnect("百炼 WebSocket 发送失败")
             }
+        }
+    }
+
+    private fun sendAudioPacket(ws: WebSocket, isQwen: Boolean, pcmBytes: ByteArray): Boolean {
+        return if (isQwen) {
+            runCatching { ws.send(buildQwenAudioAppendJson(pcmBytes)) }.getOrDefault(false)
+        } else {
+            runCatching { ws.send(ByteString.of(*pcmBytes)) }.getOrDefault(false)
         }
     }
 
@@ -263,8 +296,10 @@ class DashScopeRealtimeAsrEngine(
 
     private fun openSocketInternal(isReconnect: Boolean) {
         val settings = currentSettings
-        val wsUrl = settings.asrDashScopeWsUrl.trim()
-            .ifBlank { AppSettings.DEFAULT_DASHSCOPE_WS_URL }
+        val model = settings.asrDashScopeRealtimeModel.trim()
+            .ifBlank { AppSettings.DEFAULT_DASHSCOPE_REALTIME_MODEL }
+        val isQwen = isQwenRealtimeModel(model)
+        val wsUrl = resolveRealtimeWsUrl(settings.asrDashScopeWsUrl, model)
         val apiKey = settings.asrDashScopeApiKey.trim()
         val taskId = UUID.randomUUID().toString().replace("-", "")
         val epoch = epochCounter.incrementAndGet()
@@ -273,7 +308,13 @@ class DashScopeRealtimeAsrEngine(
             Request.Builder()
                 .url(wsUrl)
                 .header("Authorization", "Bearer $apiKey")
-                .header("X-DashScope-DataInspection", "enable")
+                .apply {
+                    if (isQwen) {
+                        header("OpenAI-Beta", "realtime=v1")
+                    } else {
+                        header("X-DashScope-DataInspection", "enable")
+                    }
+                }
                 .build()
         }.getOrElse { err ->
             _connectionState.value = AsrConnectionState.ERROR
@@ -295,6 +336,7 @@ class DashScopeRealtimeAsrEngine(
             taskStarted = false
             activeTaskId = taskId
             activeEpoch = epoch
+            activeIsQwenRealtime = isQwen
         }
 
         _connectionState.value = if (isReconnect) {
@@ -310,21 +352,25 @@ class DashScopeRealtimeAsrEngine(
                     return
                 }
                 ioScope.launch(sendDispatcher) {
-                    val runTaskJson = buildRunTaskJson(
-                        taskId = taskId,
-                        model = settings.asrDashScopeRealtimeModel.trim()
-                            .ifBlank { AppSettings.DEFAULT_DASHSCOPE_REALTIME_MODEL }
-                    )
-                    val sent = runCatching { webSocket.send(runTaskJson) }.getOrDefault(false)
+                    val initJson = if (isQwen) {
+                        buildQwenSessionUpdateJson(currentHotwords)
+                    } else {
+                        buildRunTaskJson(taskId = taskId, model = model)
+                    }
+                    val sent = runCatching { webSocket.send(initJson) }.getOrDefault(false)
                     if (!sent) {
-                        scheduleReconnect("发送百炼 run-task 失败")
+                        scheduleReconnect("发送百炼初始化指令失败")
                     }
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 ioScope.launch {
-                    handleServerMessage(webSocket, epoch, text)
+                    if (isQwen) {
+                        handleQwenServerMessage(webSocket, epoch, text)
+                    } else {
+                        handleParaformerServerMessage(webSocket, epoch, text)
+                    }
                 }
             }
 
@@ -353,7 +399,79 @@ class DashScopeRealtimeAsrEngine(
         }
     }
 
-    private suspend fun handleServerMessage(
+    private suspend fun handleQwenServerMessage(
+        webSocket: WebSocket,
+        epoch: Long,
+        rawText: String
+    ) {
+        val root = runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull() ?: return
+        val eventType = root["type"]?.jsonPrimitive?.contentOrNull ?: return
+
+        when (eventType) {
+            "session.created", "session.updated" -> {
+                val alreadyStarted = synchronized(socketLock) {
+                    activeWebSocket === webSocket && taskStarted
+                }
+                if (!alreadyStarted) {
+                    markTaskStartedAndDrain(webSocket, isQwen = true)
+                }
+            }
+
+            "conversation.item.input_audio_transcription.text" -> {
+                val confirmed = root["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val stash = root["stash"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val draft = (confirmed + stash).trim()
+                if (draft.isNotEmpty()) {
+                    _events.emit(AsrEngineEvent.DraftUpdated(draft))
+                }
+            }
+
+            "conversation.item.input_audio_transcription.completed" -> {
+                val transcript = root["transcript"]?.jsonPrimitive?.contentOrNull
+                    ?: root["text"]?.jsonPrimitive?.contentOrNull
+                    ?: ""
+                val clean = transcript.trim()
+                _events.emit(AsrEngineEvent.DraftUpdated(""))
+                if (clean.isNotEmpty()) {
+                    val seq = ++sentenceCounter
+                    _events.emit(
+                        AsrEngineEvent.UtteranceFinalized(
+                            listOf(
+                                FinalizedUtterance(
+                                    utteranceKey = "ds-qwen-$epoch-$seq",
+                                    text = clean,
+                                    startTimeMs = 0L,
+                                    endTimeMs = 0L,
+                                    isUpdate = false
+                                )
+                            )
+                        )
+                    )
+                }
+            }
+
+            "error" -> {
+                val errObj = root["error"]?.jsonObject
+                val errCode = errObj?.get("code")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val errMsg = errObj?.get("message")?.jsonPrimitive?.contentOrNull ?: "百炼 Qwen3 实时识别异常"
+                val fatal = errCode.contains("InvalidApiKey", ignoreCase = true) ||
+                    errCode.contains("Unauthorized", ignoreCase = true)
+                if (fatal) {
+                    manuallyClosed.set(true)
+                    _connectionState.value = AsrConnectionState.ERROR
+                }
+                _events.emit(
+                    AsrEngineEvent.ErrorOccurred(
+                        code = -1,
+                        message = "百炼 Qwen3 错误：$errMsg",
+                        fatal = fatal
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun handleParaformerServerMessage(
         webSocket: WebSocket,
         epoch: Long,
         rawText: String
@@ -364,26 +482,7 @@ class DashScopeRealtimeAsrEngine(
 
         when (event) {
             "task-started" -> {
-                ioScope.launch(sendDispatcher) {
-                    val buffered = pendingAudioBuffer.drainAll()
-                    for (chunk in buffered) {
-                        val sent = runCatching { webSocket.send(ByteString.of(*chunk)) }.getOrDefault(false)
-                        if (sent) {
-                            billedBytesSinceReport.addAndGet(chunk.size.toLong())
-                        } else {
-                            pendingAudioBuffer.enqueue(chunk)
-                            scheduleReconnect("补发离线缓存音频失败")
-                            return@launch
-                        }
-                    }
-                    synchronized(socketLock) {
-                        if (activeWebSocket === webSocket) {
-                            taskStarted = true
-                            reconnectAttempt = 0
-                        }
-                    }
-                    _connectionState.value = AsrConnectionState.CONNECTED
-                }
+                markTaskStartedAndDrain(webSocket, isQwen = false)
             }
 
             "result-generated" -> {
@@ -440,6 +539,29 @@ class DashScopeRealtimeAsrEngine(
                     )
                 )
             }
+        }
+    }
+
+    private fun markTaskStartedAndDrain(webSocket: WebSocket, isQwen: Boolean) {
+        ioScope.launch(sendDispatcher) {
+            val buffered = pendingAudioBuffer.drainAll()
+            for (chunk in buffered) {
+                val sent = sendAudioPacket(webSocket, isQwen, chunk)
+                if (sent) {
+                    billedBytesSinceReport.addAndGet(chunk.size.toLong())
+                } else {
+                    pendingAudioBuffer.enqueue(chunk)
+                    scheduleReconnect("补发离线缓存音频失败")
+                    return@launch
+                }
+            }
+            synchronized(socketLock) {
+                if (activeWebSocket === webSocket) {
+                    taskStarted = true
+                    reconnectAttempt = 0
+                }
+            }
+            _connectionState.value = AsrConnectionState.CONNECTED
         }
     }
 
@@ -526,6 +648,76 @@ class DashScopeRealtimeAsrEngine(
             isLenient = true
         }
 
+        internal fun isQwenRealtimeModel(model: String): Boolean {
+            return model.trim().contains("qwen", ignoreCase = true)
+        }
+
+        internal fun resolveRealtimeWsUrl(configuredUrl: String, model: String): String {
+            val trimmed = configuredUrl.trim()
+            if (isQwenRealtimeModel(model)) {
+                val base = if (trimmed.isBlank() ||
+                    trimmed.contains("/api-ws/v1/inference", ignoreCase = true)
+                ) {
+                    AppSettings.DEFAULT_DASHSCOPE_QWEN_REALTIME_WS_URL
+                } else {
+                    trimmed
+                }
+                return if (base.contains("model=", ignoreCase = true)) {
+                    base
+                } else if (base.contains("?")) {
+                    "$base&model=$model"
+                } else {
+                    "$base?model=$model"
+                }
+            }
+            return trimmed.ifBlank { AppSettings.DEFAULT_DASHSCOPE_WS_URL }
+        }
+
+        internal fun buildQwenSessionUpdateJson(hotwords: List<String>): String {
+            val hotwordText = hotwords.take(50).joinToString("、")
+            val obj = buildJsonObject {
+                put("event_id", "evt_${UUID.randomUUID().toString().take(8)}")
+                put("type", "session.update")
+                putJsonObject("session") {
+                    put("modalities", buildJsonArray { add(JsonPrimitive("text")) })
+                    put("input_audio_format", "pcm")
+                    put("sample_rate", PcmUtils.SAMPLE_RATE)
+                    putJsonObject("input_audio_transcription") {
+                        put("language", "zh")
+                        if (hotwordText.isNotEmpty()) {
+                            putJsonObject("corpus") {
+                                put("text", hotwordText)
+                            }
+                        }
+                    }
+                    putJsonObject("turn_detection") {
+                        put("type", "server_vad")
+                        put("threshold", 0.2)
+                        put("silence_duration_ms", 400)
+                    }
+                }
+            }
+            return json.encodeToString(JsonObject.serializer(), obj)
+        }
+
+        internal fun buildQwenAudioAppendJson(pcmBytes: ByteArray): String {
+            val base64 = Base64.getEncoder().encodeToString(pcmBytes)
+            val obj = buildJsonObject {
+                put("event_id", "evt_${UUID.randomUUID().toString().take(8)}")
+                put("type", "input_audio_buffer.append")
+                put("audio", base64)
+            }
+            return json.encodeToString(JsonObject.serializer(), obj)
+        }
+
+        internal fun buildQwenCommitJson(): String {
+            return """{"type":"input_audio_buffer.commit"}"""
+        }
+
+        internal fun buildQwenFinishJson(): String {
+            return """{"type":"session.finish"}"""
+        }
+
         internal fun buildRunTaskJson(taskId: String, model: String): String {
             val obj = buildJsonObject {
                 putJsonObject("header") {
@@ -545,8 +737,8 @@ class DashScopeRealtimeAsrEngine(
                         put(
                             "language_hints",
                             buildJsonArray {
-                                add(kotlinx.serialization.json.JsonPrimitive("zh"))
-                                add(kotlinx.serialization.json.JsonPrimitive("en"))
+                                add(JsonPrimitive("zh"))
+                                add(JsonPrimitive("en"))
                             }
                         )
                     }

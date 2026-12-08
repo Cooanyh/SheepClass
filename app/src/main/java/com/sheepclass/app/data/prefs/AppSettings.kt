@@ -7,8 +7,8 @@ enum class AsrAuthMode(val displayName: String) {
 
 enum class AsrEngineType(val displayName: String, val shortName: String, val badge: String) {
     OPENAI_AUDIO_SEGMENT("免费云端 (推荐)", "免费云端", "0 元 · 不占内存"),
-    DASHSCOPE_QWEN_SEGMENT("高精度云端 (按句)", "高精度云端", "约 2 毛/半h"),
-    DASHSCOPE_REALTIME("高精度云端 (实时)", "高精度云端", "约 3 毛/半h"),
+    DASHSCOPE_QWEN_SEGMENT("高精度云端 (按句)", "高精度云端", "约 2 毛/半h · 按句"),
+    DASHSCOPE_REALTIME("高精度云端 (实时)", "高精度云端", "约 3 毛/半h · 逐字"),
     LOCAL_OFFLINE("本地离线模型", "本地离线", "0 元 · 免联网"),
     VOLC_REALTIME("火山豆包", "火山豆包", "原版流式")
 }
@@ -395,7 +395,8 @@ data class AppSettings(
         const val DEFAULT_DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
         const val DEFAULT_DASHSCOPE_SEGMENT_MODEL = "qwen3-asr-flash"
         const val DEFAULT_DASHSCOPE_WS_URL = "wss://dashscope.aliyuncs.com/api-ws/v1/inference/"
-        const val DEFAULT_DASHSCOPE_REALTIME_MODEL = "paraformer-realtime-v2"
+        const val DEFAULT_DASHSCOPE_QWEN_REALTIME_WS_URL = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+        const val DEFAULT_DASHSCOPE_REALTIME_MODEL = "qwen3-asr-flash-realtime"
         const val DEFAULT_ASR_IDLE_DISCONNECT_SEC = 7
 
         const val DEFAULT_REFINE_PROVIDER_ID = "siliconflow"
