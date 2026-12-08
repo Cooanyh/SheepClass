@@ -34,6 +34,11 @@ object QuestionDeduplicator {
         "同学们想一下",
         "同学们说一下",
         "大家说一下",
+        "大家安静一下",
+        "安静一下",
+        "回到刚才",
+        "顺便问一下",
+        "顺便说一下",
         "请问一下",
         "请问",
         "那么"
@@ -76,7 +81,10 @@ object QuestionDeduplicator {
         val intersection = gramsA.count { it in gramsB }
         val union = gramsA.size + gramsB.size - intersection
         val jaccard = if (union > 0) intersection.toFloat() / union.toFloat() else 0f
-        return jaccard >= 0.55f
+        if (jaccard >= 0.55f) return true
+        val minGrams = minOf(gramsA.size, gramsB.size)
+        val overlapCoeff = if (minGrams > 0) intersection.toFloat() / minGrams.toFloat() else 0f
+        return minOf(coreA.length, coreB.length) >= 5 && overlapCoeff >= 0.65f
     }
 
     private fun bigrams(s: String): Set<String> {

@@ -63,11 +63,7 @@ class ClassroomAiAssistant(
     private val onUsageRecorded: (category: String, settings: AppSettings, inputTokens: Long, outputTokens: Long) -> Unit = { _, _, _, _ -> }
 ) {
     fun looksLikeTeacherQuestion(text: String): Boolean {
-        val clean = text.trim()
-        if (clean.length < 5) return false
-        if (clean.contains('?') || clean.contains('？')) return true
-        if (QUESTION_PATTERN.containsMatchIn(clean)) return true
-        return clean.length >= 6 && TRAILING_QUESTION_PARTICLE.containsMatchIn(clean)
+        return QuestionRadarDetector.evaluateCandidate(text, text) != QuestionTriggerDecision.IGNORE
     }
 
     suspend fun analyzeTeacherQuestion(
@@ -90,7 +86,7 @@ class ClassroomAiAssistant(
             if (recentContextSentences.isEmpty()) {
                 appendLine("（无）")
             } else {
-                recentContextSentences.takeLast(5).forEach { appendLine("- $it") }
+                recentContextSentences.takeLast(8).forEach { appendLine("- $it") }
             }
             if (recentlyAnsweredQuestions.isNotEmpty()) {
                 appendLine()
@@ -446,18 +442,16 @@ class ClassroomAiAssistant(
         private const val MAX_TRANSCRIPT_CHARS = 12_000
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
-        private val QUESTION_PATTERN = Regex(
-            "(什么|为什么|为何|怎么|怎样|如何|哪个|哪些|哪里|哪儿|多少|几个|几种|何时|什么时候|哪一年|区别|联系|异同|谁来|谁能|谁知道|大家想想|想想看|思考一下|请问|是不是|对不对|能不能|有没有|记得吗|还记得|知道吗|举个例子|等于多少|怎么算|叫什么|说说|讲讲|解释一下|分析一下|总结一下|比较一下|推导一下|回答一下|请回答|来回答|你觉得|你认为|猜一下|谈谈|简述|列举)"
-        )
-        private val TRAILING_QUESTION_PARTICLE = Regex("(吗|呢|么)[。！？?!\\s]*$")
 
         private const val QUESTION_RADAR_SYSTEM_PROMPT =
-            "你是课堂实时助教，负责高灵敏度捕捉老师向学生提出的知识性问题、思考题或点名提问，并提供极速救场答案。\n" +
-                "请严格返回纯 JSON 对象（不要包含任何额外说明或思考过程），字段名必须为 camelCase：\n" +
-                "{\"isQuestion\": true/false, \"question\": \"提炼后的简短问题\", \"shortAnswer\": \"20~40字一句话秒答，让学生站起来扫一眼就能直接开口\", \"detailedAnswer\": \"分点简明解析与关键公式/术语\"}\n" +
-                "判断规则：\n" +
-                "1. 只要是学科知识提问、概念辨析、计算/推导提问，或要求学生回答/解释/举例/对比的指令（即使老师稍后可能自己解答），都必须返回 isQuestion: true。\n" +
-                "2. 仅当属于纯课堂事务闲聊（如“听得清吗”、“翻到第几页”、“作业交了吗”、“下课了吗”）、纯陈述讲课或【最近3分钟已回答过】的重复追问时，才返回 {\"isQuestion\": false, \"question\": \"\", \"shortAnswer\": \"\", \"detailedAnswer\": \"\"}。"
+            "你是课堂实时助教，擅长从冗长、口语化、掺杂杂音的课堂实录中精准提取老师向学生提出的知识性问题，并给出极速救场答案。\n" +
+                "请严格返回纯 JSON 对象（禁止任何额外说明或思考过程），字段名必须为 camelCase：\n" +
+                "{\"isQuestion\": true/false, \"question\": \"去噪并补全指代后的清晰核心问题\", \"shortAnswer\": \"20~40字一句话秒答，让学生站起来扫一眼就能直接开口\", \"detailedAnswer\": \"分点简明解析与关键公式/术语\"}\n" +
+                "核心处理规则：\n" +
+                "1. 长文本去噪：若输入混有“安静一下/翻到第几页/收作业/听得清吗”等课堂杂音、口头禅或无关闲聊，必须自动剥离，只提炼其中的学科核心问题作答。\n" +
+                "2. 上下文指代消解：若问题中出现“它、这个公式、这两种方法、刚才那个过程”等指代词，必须结合【课程大纲与热词】和【刚刚讲过的上下文】还原出明确的主语再回答。\n" +
+                "3. 广义提问全捕捉：凡是概念询问、原理/因果追问、选择题（A还是B）、假设推演（如果……会怎样）、英文提问、或要求学生复述/对比/举例/计算的指令，即使老师稍后可能自己解答，均必须返回 isQuestion: true。\n" +
+                "4. 仅当整段话纯粹是课堂事务通知（无任何学科知识问题）、纯陈述讲课、或与【最近 3 分钟已回答过的问题】属于同一问题的重复强调/点名追问时，才返回 {\"isQuestion\": false, \"question\": \"\", \"shortAnswer\": \"\", \"detailedAnswer\": \"\"}。"
 
         private const val POLISH_FULL_TEXT_SYSTEM_PROMPT =
             "你是专业课堂笔记整理编辑。请将口语化的课堂语音实录整理为结构清晰、连贯流畅的书面讲义全文。\n" +

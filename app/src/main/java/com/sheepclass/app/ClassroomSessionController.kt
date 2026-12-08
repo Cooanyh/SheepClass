@@ -25,6 +25,8 @@ import com.sheepclass.app.data.prefs.AppSettings
 import com.sheepclass.app.data.prefs.AsrEngineType
 import com.sheepclass.app.data.prefs.SettingsRepository
 import com.sheepclass.app.llm.ClassroomAiAssistant
+import com.sheepclass.app.llm.QuestionRadarDetector
+import com.sheepclass.app.llm.QuestionTriggerDecision
 import com.sheepclass.app.llm.RecentQuestionWindow
 import com.sheepclass.app.llm.TranscriptRefiner
 import kotlinx.coroutines.CoroutineScope
@@ -117,10 +119,11 @@ class ClassroomSessionController(
     private var pendingRefineFlushJob: Job? = null
     private val refineBufferMutex = Mutex()
     private val checkedQuestionKeys = HashSet<String>()
-    private val recentContextSentences = ArrayDeque<String>(6)
-    private val recentTimedUtterances = ArrayDeque<Pair<Long, String>>(4)
+    private val recentContextSentences = ArrayDeque<String>(8)
+    private val recentTimedUtterances = ArrayDeque<Pair<Long, String>>(6)
     private val recentCandidateWindow = RecentQuestionWindow(windowMs = 15_000L)
     private val answeredQuestionWindow = RecentQuestionWindow()
+    private var pendingQuestionDebounceJob: Job? = null
 
     private val _runtimeState = MutableStateFlow(SessionRuntimeState())
     val runtimeState: StateFlow<SessionRuntimeState> = _runtimeState.asStateFlow()
@@ -196,6 +199,8 @@ class ClassroomSessionController(
             recentTimedUtterances.clear()
             recentCandidateWindow.clear()
             answeredQuestionWindow.clear()
+            pendingQuestionDebounceJob?.cancel()
+            pendingQuestionDebounceJob = null
         } else {
             reconnectTimeOffsetMs = _runtimeState.value.elapsedMs
         }
@@ -727,7 +732,7 @@ class ClassroomSessionController(
                 recentTimedUtterances.removeFirst()
             }
             val slidingCandidate = buildString {
-                recentTimedUtterances.takeLast(2).forEach { (_, prev) ->
+                recentTimedUtterances.takeLast(4).forEach { (_, prev) ->
                     append(prev.trim())
                 }
                 append(utt.text.trim())
@@ -735,43 +740,51 @@ class ClassroomSessionController(
 
             if (latestSettings.autoDetectTeacherQuestion &&
                 (latestSettings.hasValidLlmCredentials() || latestSettings.hasValidRefineLlmCredentials()) &&
-                (classroomAiAssistant.looksLikeTeacherQuestion(utt.text) ||
-                    classroomAiAssistant.looksLikeTeacherQuestion(slidingCandidate)) &&
                 checkedQuestionKeys.add("${utt.utteranceKey}:${utt.text}")
             ) {
-                val targetCandidate = if (classroomAiAssistant.looksLikeTeacherQuestion(utt.text)) {
-                    if (slidingCandidate.length > utt.text.length && recentTimedUtterances.isNotEmpty()) {
+                val decision = QuestionRadarDetector.evaluateCandidate(utt.text, slidingCandidate)
+                if (decision != QuestionTriggerDecision.IGNORE) {
+                    val targetCandidate = if (QuestionRadarDetector.hasQuestionSignal(utt.text) && recentTimedUtterances.isEmpty()) {
+                        utt.text
+                    } else if (slidingCandidate.length > utt.text.length) {
                         slidingCandidate
                     } else {
                         utt.text
                     }
-                } else {
-                    slidingCandidate
-                }
-                val isDup = recentCandidateWindow.isDuplicate(utt.text, nowMs) ||
-                    recentCandidateWindow.isDuplicate(targetCandidate, nowMs) ||
-                    answeredQuestionWindow.isDuplicate(utt.text, nowMs) ||
-                    answeredQuestionWindow.isDuplicate(targetCandidate, nowMs)
-
-                if (!isDup) {
-                    recentCandidateWindow.record(targetCandidate, nowMs)
                     val contextSnapshot = recentContextSentences.toList()
-                    val recentlyAnsweredSnapshot = answeredQuestionWindow.recentTexts(nowMs)
-                    launchQuestionRadarJob(
-                        sessionId = sessionId,
-                        utteranceKey = utt.utteranceKey,
-                        candidateSentence = targetCandidate,
-                        timestampMs = startMs,
-                        recentContext = contextSnapshot,
-                        recentlyAnswered = recentlyAnsweredSnapshot
-                    )
+                    pendingQuestionDebounceJob?.cancel()
+                    if (decision == QuestionTriggerDecision.DEBOUNCE_WAIT) {
+                        pendingQuestionDebounceJob = ioScope.launch {
+                            delay(QUESTION_DEBOUNCE_MS)
+                            tryTriggerQuestionRadar(
+                                sessionId = sessionId,
+                                utteranceKey = utt.utteranceKey,
+                                rawUtterance = utt.text,
+                                targetCandidate = targetCandidate,
+                                startMs = startMs,
+                                contextSnapshot = contextSnapshot,
+                                nowMs = System.currentTimeMillis()
+                            )
+                        }
+                    } else {
+                        pendingQuestionDebounceJob = null
+                        tryTriggerQuestionRadar(
+                            sessionId = sessionId,
+                            utteranceKey = utt.utteranceKey,
+                            rawUtterance = utt.text,
+                            targetCandidate = targetCandidate,
+                            startMs = startMs,
+                            contextSnapshot = contextSnapshot,
+                            nowMs = nowMs
+                        )
+                    }
                 }
             }
-            while (recentTimedUtterances.size >= 3) {
+            while (recentTimedUtterances.size >= 6) {
                 recentTimedUtterances.removeFirst()
             }
             recentTimedUtterances.addLast(nowMs to utt.text)
-            while (recentContextSentences.size >= 5) {
+            while (recentContextSentences.size >= 8) {
                 recentContextSentences.removeFirst()
             }
             recentContextSentences.addLast(utt.text)
@@ -793,6 +806,34 @@ class ClassroomSessionController(
         }
         if (batch.isNotEmpty()) {
             launchRefineJob(sessionId, batch, prevContext)
+        }
+    }
+
+    private fun tryTriggerQuestionRadar(
+        sessionId: Long,
+        utteranceKey: String,
+        rawUtterance: String,
+        targetCandidate: String,
+        startMs: Long,
+        contextSnapshot: List<String>,
+        nowMs: Long
+    ) {
+        val isDup = recentCandidateWindow.isDuplicate(rawUtterance, nowMs) ||
+            recentCandidateWindow.isDuplicate(targetCandidate, nowMs) ||
+            answeredQuestionWindow.isDuplicate(rawUtterance, nowMs) ||
+            answeredQuestionWindow.isDuplicate(targetCandidate, nowMs)
+
+        if (!isDup) {
+            recentCandidateWindow.record(targetCandidate, nowMs)
+            val recentlyAnsweredSnapshot = answeredQuestionWindow.recentTexts(nowMs)
+            launchQuestionRadarJob(
+                sessionId = sessionId,
+                utteranceKey = utteranceKey,
+                candidateSentence = targetCandidate,
+                timestampMs = startMs,
+                recentContext = contextSnapshot,
+                recentlyAnswered = recentlyAnsweredSnapshot
+            )
         }
     }
 
@@ -946,6 +987,7 @@ class ClassroomSessionController(
 
     companion object {
         private const val REFINE_IDLE_FLUSH_DELAY_MS = 15_000L
-        private const val QUESTION_SLIDING_WINDOW_MS = 15_000L
+        private const val QUESTION_SLIDING_WINDOW_MS = 35_000L
+        private const val QUESTION_DEBOUNCE_MS = 1_200L
     }
 }
