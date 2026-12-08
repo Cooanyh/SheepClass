@@ -1,8 +1,10 @@
 package com.sheepclass.app.llm
 
 import com.sheepclass.app.data.db.SessionChatMessageEntity
+import com.sheepclass.app.data.db.TranscriptSegmentEntity
 import com.sheepclass.app.data.prefs.AppSettings
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -191,5 +193,85 @@ class ClassroomAiAssistantTest {
         assertEquals(2, cards!!.size)
         assertEquals("什么是过拟合？", cards[0].front)
         assertEquals("考点", cards[0].tag)
+    }
+
+    @Test
+    fun stripThinkBlocksRemovesClosedAndUnclosedBlocks() {
+        val closed = "<think>内部思考过程\n第二行</think>\n[\"要点1\",\"要点2\"]"
+        assertEquals("[\"要点1\",\"要点2\"]", assistant.stripThinkBlocks(closed))
+
+        val unclosed = "结论输出<think>截断的思考过程"
+        assertEquals("结论输出", assistant.stripThinkBlocks(unclosed))
+    }
+
+    @Test
+    fun parseCatchupPointsHandlesThinkBlockAndFences() {
+        val raw = """
+            <think>分析最近几句重点</think>
+            ```json
+            ["函数在某点极限存在不要求该点有定义。", "无穷小是极限为零的变量。", "等价无穷小可用于乘除替换。"]
+            ```
+        """.trimIndent()
+        val points = assistant.parseCatchupPoints(raw)
+        assertNotNull(points)
+        assertEquals(3, points!!.size)
+        assertTrue(points[0].contains("极限"))
+        assertTrue(points[2].contains("等价无穷小"))
+    }
+
+    @Test
+    fun chatCompletionResponseHandlesNullContentAndReasoningContent() {
+        val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+        val raw = """{"choices":[{"message":{"content":null,"reasoning_content":"思考中..."}}]}"""
+        val decoded = json.decodeFromString<ChatCompletionResponse>(raw)
+        assertEquals(1, decoded.choices.size)
+        assertEquals("assistant", decoded.choices[0].message?.role)
+        assertEquals(null, decoded.choices[0].message?.content)
+        assertEquals("思考中...", decoded.choices[0].message?.reasoning_content)
+    }
+
+    @Test
+    fun generatePostClassArtifactsSkipsExistingAndRetriesTransient500() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(500).setBody("temporary error"))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"role":"assistant","content":"## 一、极限概念\n**极限**描述自变量趋近某值时函数的趋势。"}}]}"""
+            )
+        )
+
+        val settings = AppSettings(
+            llmEnabled = true,
+            llmBaseUrl = server.url("/api/v3").toString(),
+            llmApiKey = "ark-key-test",
+            llmModel = "deepseek-flash"
+        )
+        val segments = listOf(
+            TranscriptSegmentEntity(
+                id = 1L,
+                sessionId = 1L,
+                sequenceIndex = 0,
+                utteranceKey = "u1",
+                rawText = "今天我们讲极限的概念。",
+                startTimeMs = 0L,
+                endTimeMs = 3000L
+            )
+        )
+
+        val result = assistant.generatePostClassArtifacts(
+            settings = settings,
+            sessionTitle = "高等数学",
+            outlineAndHotwords = "极限",
+            segments = segments,
+            questions = emptyList(),
+            existingPolishedFullText = "",
+            existingClassReportMarkdown = "## 已有汇报",
+            existingMindMapJson = """{"title":"高数","children":[]}"""
+        )
+
+        assertNotNull(result)
+        assertTrue(result!!.polishedFullText.contains("极限概念"))
+        assertEquals("## 已有汇报", result.classReportMarkdown)
+        assertEquals("""{"title":"高数","children":[]}""", result.mindMapJson)
+        assertEquals(2, server.requestCount)
     }
 }

@@ -111,6 +111,7 @@ import com.sheepclass.app.data.prefs.ThemePalette
 import com.sheepclass.app.ui.components.ProbeFeedbackBanner
 import com.sheepclass.app.ui.components.SheepExpandableSection
 import com.sheepclass.app.ui.components.SheepRichText
+import com.sheepclass.app.ui.components.SheepSearchBar
 import com.sheepclass.app.ui.components.SheepSectionHeader
 import com.sheepclass.app.ui.components.SheepSegmentedControl
 import com.sheepclass.app.ui.components.SheepSettingSwitchRow
@@ -1338,15 +1339,10 @@ private fun AiModelSheetContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         if (availableModels.size > 6) {
-            OutlinedTextField(
+            SheepSearchBar(
                 value = modelSearchQuery,
                 onValueChange = { modelSearchQuery = it },
-                placeholder = { Text("搜索模型…") },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                placeholder = "搜索模型…"
             )
         }
         FlowRow(
@@ -1534,15 +1530,10 @@ private fun RefineLlmTabContent(
 
     if (availableModels.isNotEmpty()) {
         if (availableModels.size > 6) {
-            OutlinedTextField(
+            SheepSearchBar(
                 value = modelSearchQuery,
                 onValueChange = onQueryChange,
-                placeholder = { Text("搜索精修模型…") },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                placeholder = "搜索精修模型…"
             )
         }
         FlowRow(

@@ -56,6 +56,7 @@ import com.sheepclass.app.data.ClassroomRepository
 import com.sheepclass.app.data.db.SessionSummaryRow
 import com.sheepclass.app.ui.components.PulsingStatusDot
 import com.sheepclass.app.ui.components.SheepEmptyHero
+import com.sheepclass.app.ui.components.SheepSearchBar
 import com.sheepclass.app.ui.components.SheepSurfaceCard
 import com.sheepclass.app.ui.components.SheepTopHeader
 import com.sheepclass.app.ui.theme.StatusConnected
@@ -126,23 +127,11 @@ fun HistoryScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            OutlinedTextField(
+            SheepSearchBar(
                 value = query,
                 onValueChange = viewModel::updateSearchQuery,
-                placeholder = { Text("搜索课程名、大纲或字幕内容…") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { viewModel.updateSearchQuery("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "清除搜索")
-                        }
-                    }
-                },
-                shape = RoundedCornerShape(16.dp),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                placeholder = "搜索课程名、大纲或字幕内容…",
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
             )
 
             if (sessions.isEmpty()) {

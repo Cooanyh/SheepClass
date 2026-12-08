@@ -35,6 +35,13 @@ data class ChatMessage(
 )
 
 @Serializable
+data class ChatResponseMessage(
+    val role: String = "assistant",
+    val content: String? = null,
+    val reasoning_content: String? = null
+)
+
+@Serializable
 data class ChatUsage(
     val prompt_tokens: Long = 0L,
     val completion_tokens: Long = 0L,
@@ -49,7 +56,7 @@ data class ChatCompletionResponse(
 
 @Serializable
 data class ChatChoice(
-    val message: ChatMessage? = null
+    val message: ChatResponseMessage? = null
 )
 
 class TranscriptRefiner(

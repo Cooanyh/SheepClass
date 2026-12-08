@@ -343,15 +343,10 @@ fun ModelSwitcherSheet(
                     }
 
                     if (cachedModels.size > 6) {
-                        OutlinedTextField(
+                        SheepSearchBar(
                             value = modelSearchQuery,
                             onValueChange = { modelSearchQuery = it },
-                            placeholder = { Text("搜索模型名称…") },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            placeholder = "搜索模型名称…"
                         )
                     }
 

@@ -26,8 +26,10 @@ class AppContainer(application: Application) {
         .build()
 
     val llmOkHttpClient: OkHttpClient = okHttpClient.newBuilder()
-        .readTimeout(60, TimeUnit.SECONDS)
-        .callTimeout(75, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(150, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     val settingsRepository = SettingsRepository(application)

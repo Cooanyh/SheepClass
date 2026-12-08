@@ -458,7 +458,11 @@ class ClassroomSessionController(
                     recentSentences = recent
                 )
                 if (points.isNullOrEmpty()) {
-                    _runtimeState.update { it.copy(errorMessage = "速览总结失败，请检查网络或 AI 助教密钥") }
+                    _runtimeState.update {
+                        it.copy(
+                            errorMessage = "速览总结失败：${classroomAiAssistant.lastErrorMessage ?: "请检查网络或 AI 助教密钥"}"
+                        )
+                    }
                 } else {
                     _runtimeState.update { it.copy(catchupPoints = points) }
                 }
@@ -962,14 +966,17 @@ class ClassroomSessionController(
                     sessionTitle = session.title,
                     outlineAndHotwords = contextText,
                     segments = segments,
-                    questions = questions
+                    questions = questions,
+                    existingPolishedFullText = session.polishedFullText,
+                    existingClassReportMarkdown = session.classReportMarkdown,
+                    existingMindMapJson = session.mindMapJson
                 ) ?: return@launch
 
                 classroomRepository.saveSessionAiArtifacts(
                     sessionId = sessionId,
-                    polishedFullText = artifacts.polishedFullText,
-                    classReportMarkdown = artifacts.classReportMarkdown,
-                    mindMapJson = artifacts.mindMapJson
+                    polishedFullText = artifacts.polishedFullText.ifBlank { session.polishedFullText },
+                    classReportMarkdown = artifacts.classReportMarkdown.ifBlank { session.classReportMarkdown },
+                    mindMapJson = artifacts.mindMapJson.ifBlank { session.mindMapJson }
                 )
                 _runtimeState.update { it.copy(postClassReadySessionId = sessionId) }
             } finally {

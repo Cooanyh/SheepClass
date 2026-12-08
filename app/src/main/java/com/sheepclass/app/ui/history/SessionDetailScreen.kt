@@ -93,6 +93,7 @@ import com.sheepclass.app.ui.classroom.SegmentDetailDialog
 import com.sheepclass.app.ui.components.SheepChatInputBar
 import com.sheepclass.app.ui.components.SheepExpandableSection
 import com.sheepclass.app.ui.components.SheepModelBadgePill
+import com.sheepclass.app.ui.components.SheepSearchBar
 import com.sheepclass.app.ui.components.SheepRichText
 import com.sheepclass.app.ui.components.SheepSurfaceCard
 import com.sheepclass.app.ui.components.bouncyClick
@@ -521,13 +522,10 @@ private fun TranscriptAndPolishedTab(
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                SheepSearchBar(
                     value = filterText,
                     onValueChange = onFilterTextChange,
-                    placeholder = { Text("在当前课堂实录中搜索...") },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = "在当前课堂实录中搜索…"
                 )
                 Row(
                     modifier = Modifier

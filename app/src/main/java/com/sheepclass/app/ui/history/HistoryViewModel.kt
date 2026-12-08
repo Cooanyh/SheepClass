@@ -172,17 +172,26 @@ class HistoryViewModel(
                     sessionTitle = session.title,
                     outlineAndHotwords = contextText,
                     segments = segments,
-                    questions = questions
+                    questions = questions,
+                    existingPolishedFullText = session.polishedFullText,
+                    existingClassReportMarkdown = session.classReportMarkdown,
+                    existingMindMapJson = session.mindMapJson
                 )
                 if (artifacts == null) {
-                    _aiStatusMessage.value = "生成失败，请检查网络或 AI 助教密钥"
+                    _aiStatusMessage.value = "生成失败：${classroomAiAssistant.lastErrorMessage ?: "请检查网络或 AI 助教密钥"}"
                 } else {
+                    val mergedPolished = artifacts.polishedFullText.ifBlank { session.polishedFullText }
+                    val mergedReport = artifacts.classReportMarkdown.ifBlank { session.classReportMarkdown }
+                    val mergedMindMap = artifacts.mindMapJson.ifBlank { session.mindMapJson }
                     classroomRepository.saveSessionAiArtifacts(
                         sessionId = sessionId,
-                        polishedFullText = artifacts.polishedFullText,
-                        classReportMarkdown = artifacts.classReportMarkdown,
-                        mindMapJson = artifacts.mindMapJson
+                        polishedFullText = mergedPolished,
+                        classReportMarkdown = mergedReport,
+                        mindMapJson = mergedMindMap
                     )
+                    if (session.polishedFullText.isBlank() && mergedPolished.isBlank()) {
+                        _aiStatusMessage.value = "整理全文生成失败：${classroomAiAssistant.lastErrorMessage ?: "模型返回为空，请稍后重试"}"
+                    }
                 }
             } finally {
                 _isGeneratingArtifacts.value = false

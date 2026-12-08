@@ -7,8 +7,7 @@ import com.sheepclass.app.data.db.TeacherQuestionEntity
 import com.sheepclass.app.data.db.TranscriptSegmentEntity
 import com.sheepclass.app.data.prefs.AppSettings
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -22,6 +21,10 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 @Serializable
 data class TeacherQuestionAnalysis(
@@ -68,6 +71,14 @@ class ClassroomAiAssistant(
     private val okHttpClient: OkHttpClient,
     private val onUsageRecorded: (category: String, settings: AppSettings, inputTokens: Long, outputTokens: Long) -> Unit = { _, _, _, _ -> }
 ) {
+    @Volatile
+    var lastErrorMessage: String? = null
+        private set
+
+    internal fun stripThinkBlocks(text: String): String {
+        val closedRemoved = THINK_BLOCK_REGEX.replace(text, "")
+        return UNCLOSED_THINK_REGEX.replace(closedRemoved, "").trim()
+    }
     fun looksLikeTeacherQuestion(text: String): Boolean {
         return QuestionRadarDetector.evaluateCandidate(text, text) != QuestionTriggerDecision.IGNORE
     }
@@ -208,7 +219,7 @@ class ClassroomAiAssistant(
     }
 
     internal fun parseFastQuestionGate(rawContent: String): FastQuestionGateResult? {
-        val noThink = THINK_BLOCK_REGEX.replace(rawContent, "").trim()
+        val noThink = stripThinkBlocks(rawContent)
         val stripped = stripMarkdownCodeFences(noThink)
         val objSlice = extractJsonObjectSubstring(stripped) ?: return null
         return runCatching {
@@ -227,7 +238,10 @@ class ClassroomAiAssistant(
         sessionTitle: String,
         outlineAndHotwords: String,
         segments: List<TranscriptSegmentEntity>,
-        questions: List<TeacherQuestionEntity>
+        questions: List<TeacherQuestionEntity>,
+        existingPolishedFullText: String = "",
+        existingClassReportMarkdown: String = "",
+        existingMindMapJson: String = ""
     ): PostClassArtifacts? = withContext(Dispatchers.IO) {
         if (!settings.hasValidLlmCredentials() || segments.isEmpty()) return@withContext null
 
@@ -246,55 +260,76 @@ class ClassroomAiAssistant(
             appendLine("【课堂实录全文】\n$transcriptText")
         }
 
-        coroutineScope {
-            val polishedDeferred = async {
-                callChatCompletion(
-                    category = CostCategory.POST_CLASS,
-                    settings = settings,
-                    systemPrompt = POLISH_FULL_TEXT_SYSTEM_PROMPT,
-                    messages = listOf(ChatMessage(role = "user", content = baseInput)),
-                    temperature = 0.1,
-                    maxTokens = 2600
-                )?.let { stripMarkdownCodeFences(it) }.orEmpty()
+        var polished = existingPolishedFullText.trim()
+        var report = existingClassReportMarkdown.trim()
+        var mindMapJson = existingMindMapJson.trim()
+        var executedCalls = 0
+        var lastCallError: String? = null
+
+        if (polished.isBlank()) {
+            polished = callChatCompletion(
+                category = CostCategory.POST_CLASS,
+                settings = settings,
+                systemPrompt = POLISH_FULL_TEXT_SYSTEM_PROMPT,
+                messages = listOf(ChatMessage(role = "user", content = baseInput)),
+                temperature = 0.1,
+                maxTokens = 2400
+            )?.let { stripMarkdownCodeFences(it) }.orEmpty()
+            executedCalls++
+            if (polished.isBlank()) {
+                lastCallError = lastErrorMessage ?: lastCallError
             }
+        }
 
-            val reportDeferred = async {
-                callChatCompletion(
-                    category = CostCategory.POST_CLASS,
-                    settings = settings,
-                    systemPrompt = CLASS_REPORT_SYSTEM_PROMPT,
-                    messages = listOf(ChatMessage(role = "user", content = baseInput)),
-                    temperature = 0.2,
-                    maxTokens = 1600
-                )?.let { stripMarkdownCodeFences(it) }.orEmpty()
+        if (report.isBlank()) {
+            if (executedCalls > 0) delay(250L)
+            report = callChatCompletion(
+                category = CostCategory.POST_CLASS,
+                settings = settings,
+                systemPrompt = CLASS_REPORT_SYSTEM_PROMPT,
+                messages = listOf(ChatMessage(role = "user", content = baseInput)),
+                temperature = 0.2,
+                maxTokens = 1600
+            )?.let { stripMarkdownCodeFences(it) }.orEmpty()
+            executedCalls++
+            if (report.isBlank()) {
+                lastCallError = lastErrorMessage ?: lastCallError
             }
+        }
 
-            val mindMapDeferred = async {
-                val rawMap = callChatCompletion(
-                    category = CostCategory.POST_CLASS,
-                    settings = settings,
-                    systemPrompt = MIND_MAP_SYSTEM_PROMPT,
-                    messages = listOf(ChatMessage(role = "user", content = baseInput)),
-                    temperature = 0.1,
-                    maxTokens = 1400
-                )
-                val parsed = rawMap?.let { parseMindMap(it) }
-                if (parsed != null) assistantJson.encodeToString(parsed) else ""
-            }
-
-            val polished = polishedDeferred.await()
-            val report = reportDeferred.await()
-            val mindMapJson = mindMapDeferred.await()
-
-            if (polished.isBlank() && report.isBlank() && mindMapJson.isBlank()) {
-                null
+        if (mindMapJson.isBlank()) {
+            if (executedCalls > 0) delay(250L)
+            val rawMap = callChatCompletion(
+                category = CostCategory.POST_CLASS,
+                settings = settings,
+                systemPrompt = MIND_MAP_SYSTEM_PROMPT,
+                messages = listOf(ChatMessage(role = "user", content = baseInput)),
+                temperature = 0.1,
+                maxTokens = 1400
+            )
+            executedCalls++
+            val parsed = rawMap?.let { parseMindMap(it) }
+            if (parsed != null) {
+                mindMapJson = assistantJson.encodeToString(parsed)
             } else {
-                PostClassArtifacts(
-                    polishedFullText = polished,
-                    classReportMarkdown = report,
-                    mindMapJson = mindMapJson
-                )
+                lastCallError = lastErrorMessage ?: lastCallError
             }
+        }
+
+        if (polished.isBlank() || report.isBlank() || mindMapJson.isBlank()) {
+            if (lastCallError != null) {
+                lastErrorMessage = lastCallError
+            }
+        }
+
+        if (polished.isBlank() && report.isBlank() && mindMapJson.isBlank()) {
+            null
+        } else {
+            PostClassArtifacts(
+                polishedFullText = polished,
+                classReportMarkdown = report,
+                mindMapJson = mindMapJson
+            )
         }
     }
 
@@ -342,7 +377,7 @@ class ClassroomAiAssistant(
     }
 
     internal fun parseQuestionAnalysis(rawContent: String): TeacherQuestionAnalysis? {
-        val noThink = THINK_BLOCK_REGEX.replace(rawContent, "").trim()
+        val noThink = stripThinkBlocks(rawContent)
         val stripped = stripMarkdownCodeFences(noThink)
         val objSlice = extractJsonObjectSubstring(stripped) ?: return null
         return runCatching {
@@ -365,7 +400,7 @@ class ClassroomAiAssistant(
 
     fun parseMindMap(rawContent: String): MindMapNode? {
         if (rawContent.isBlank()) return null
-        val stripped = stripMarkdownCodeFences(rawContent)
+        val stripped = stripMarkdownCodeFences(stripThinkBlocks(rawContent))
         val objSlice = extractJsonObjectSubstring(stripped) ?: return null
         return runCatching {
             val node = assistantJson.decodeFromString<MindMapNode>(objSlice)
@@ -384,7 +419,7 @@ class ClassroomAiAssistant(
         return sb.toString()
     }
 
-    private fun callChatCompletion(
+    private suspend fun callChatCompletion(
         category: String,
         settings: AppSettings,
         systemPrompt: String,
@@ -392,40 +427,85 @@ class ClassroomAiAssistant(
         temperature: Double,
         maxTokens: Int
     ): String? {
+        lastErrorMessage = null
         val url = TranscriptRefiner.buildChatCompletionsUrl(settings.llmBaseUrl)
         val fullMessages = ArrayList<ChatMessage>(messages.size + 1).apply {
             add(ChatMessage(role = "system", content = systemPrompt))
             addAll(messages)
         }
-        val requestPayload = ChatCompletionRequest(
-            model = settings.llmModel.trim(),
-            messages = fullMessages,
-            temperature = temperature,
-            max_tokens = maxTokens
-        )
-        val bodyJson = assistantJson.encodeToString(requestPayload)
-        val request = runCatching {
-            Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer ${settings.llmApiKey.trim()}")
-                .header("Content-Type", "application/json")
-                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-        }.getOrNull() ?: return null
 
-        val responseText = runCatching {
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                response.body?.string()
+        var currentMaxTokens = maxTokens
+        var responseText: String? = null
+        for (attempt in 0..1) {
+            val requestPayload = ChatCompletionRequest(
+                model = settings.llmModel.trim(),
+                messages = fullMessages,
+                temperature = temperature,
+                max_tokens = currentMaxTokens
+            )
+            val bodyJson = assistantJson.encodeToString(requestPayload)
+            val request = try {
+                Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer ${settings.llmApiKey.trim()}")
+                    .header("Content-Type", "application/json")
+                    .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+            } catch (e: Exception) {
+                lastErrorMessage = "请求地址无效（${e.message ?: "URL 错误"}）"
+                return null
             }
-        }.getOrNull() ?: return null
 
+            try {
+                var shouldRetry = false
+                okHttpClient.newCall(request).execute().use { response ->
+                    val code = response.code
+                    val rawBody = response.body?.string().orEmpty()
+                    if (response.isSuccessful) {
+                        responseText = rawBody
+                    } else if (code == 400 && attempt == 0 && currentMaxTokens > 1024) {
+                        currentMaxTokens = minOf(currentMaxTokens, 1024)
+                        shouldRetry = true
+                    } else if (attempt == 0 && code in RETRYABLE_HTTP_CODES) {
+                        shouldRetry = true
+                    } else {
+                        lastErrorMessage = formatHttpError(code, rawBody)
+                        return null
+                    }
+                }
+                if (responseText != null) break
+                if (shouldRetry) {
+                    delay(900L)
+                    continue
+                }
+            } catch (e: IOException) {
+                if (attempt == 0) {
+                    delay(900L)
+                    continue
+                }
+                lastErrorMessage = when (e) {
+                    is SocketTimeoutException -> "请求超时，模型响应过慢"
+                    is UnknownHostException, is ConnectException -> "无法连接模型服务，请检查网络"
+                    else -> "网络连接异常（${e.javaClass.simpleName}）"
+                }
+                return null
+            }
+        }
+
+        val finalBody = responseText ?: return null
         val parsed = runCatching {
-            assistantJson.decodeFromString<ChatCompletionResponse>(responseText)
-        }.getOrNull() ?: return null
+            assistantJson.decodeFromString<ChatCompletionResponse>(finalBody)
+        }.getOrElse {
+            lastErrorMessage = "模型响应格式异常，无法解析"
+            return null
+        }
 
-        val content = parsed.choices.firstOrNull()?.message?.content?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return null
+        val rawContent = parsed.choices.firstOrNull()?.message?.content.orEmpty()
+        val content = stripThinkBlocks(rawContent)
+        if (content.isEmpty()) {
+            lastErrorMessage = "模型返回为空（可能思考内容过长被截断）"
+            return null
+        }
 
         val promptChars = fullMessages.joinToString("\n") { it.content }
         val inputTokens = parsed.usage?.prompt_tokens?.takeIf { it > 0L }
@@ -437,13 +517,26 @@ class ClassroomAiAssistant(
         return content
     }
 
+    private fun formatHttpError(code: Int, rawBody: String): String {
+        return when (code) {
+            401, 403 -> "HTTP $code 密钥或权限无效"
+            429 -> "HTTP 429 请求过于频繁，请稍后再试"
+            else -> {
+                val snippet = rawBody.replace(Regex("\\s+"), " ").trim().take(60)
+                if (snippet.isNotBlank()) "HTTP $code $snippet" else "HTTP $code 请求失败"
+            }
+        }
+    }
+
     suspend fun summarizeRecentCatchup(
         settings: AppSettings,
         outlineAndHotwords: String,
         recentSentences: List<String>
     ): List<String>? = withContext(Dispatchers.IO) {
         val cleaned = recentSentences.map { it.trim() }.filter { it.isNotEmpty() }.takeLast(12)
-        if (!settings.hasValidLlmCredentials() || cleaned.isEmpty()) return@withContext null
+        val hasPrimary = settings.hasValidLlmCredentials()
+        val hasRefineFallback = settings.refineLlmSeparate && settings.hasValidRefineLlmCredentials()
+        if ((!hasPrimary && !hasRefineFallback) || cleaned.isEmpty()) return@withContext null
 
         val prompt = buildString {
             if (outlineAndHotwords.isNotBlank()) {
@@ -454,20 +547,36 @@ class ClassroomAiAssistant(
             cleaned.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
         }
 
-        val raw = callChatCompletion(
-            category = CostCategory.CATCHUP,
-            settings = settings,
-            systemPrompt = CATCHUP_SYSTEM_PROMPT,
-            messages = listOf(ChatMessage(role = "user", content = prompt)),
-            temperature = 0.1,
-            maxTokens = 320
-        ) ?: return@withContext null
+        var raw: String? = if (hasPrimary) {
+            callChatCompletion(
+                category = CostCategory.CATCHUP,
+                settings = settings,
+                systemPrompt = CATCHUP_SYSTEM_PROMPT,
+                messages = listOf(ChatMessage(role = "user", content = prompt)),
+                temperature = 0.1,
+                maxTokens = 800
+            )
+        } else {
+            null
+        }
 
-        parseCatchupPoints(raw)
+        if (raw == null && hasRefineFallback) {
+            raw = callChatCompletion(
+                category = CostCategory.CATCHUP,
+                settings = settings.effectiveRefineLlmSettings(),
+                systemPrompt = CATCHUP_SYSTEM_PROMPT,
+                messages = listOf(ChatMessage(role = "user", content = prompt)),
+                temperature = 0.1,
+                maxTokens = 800
+            )
+        }
+
+        val finalRaw = raw ?: return@withContext null
+        parseCatchupPoints(finalRaw)
     }
 
     internal fun parseCatchupPoints(rawContent: String): List<String>? {
-        val stripped = stripMarkdownCodeFences(rawContent)
+        val stripped = stripMarkdownCodeFences(stripThinkBlocks(rawContent))
         val start = stripped.indexOf('[')
         val end = stripped.lastIndexOf(']')
         if (start != -1 && end > start) {
@@ -515,7 +624,7 @@ class ClassroomAiAssistant(
 
     fun parseFlashcards(rawContent: String): List<StudyFlashcard> {
         if (rawContent.isBlank()) return emptyList()
-        val stripped = stripMarkdownCodeFences(rawContent)
+        val stripped = stripMarkdownCodeFences(stripThinkBlocks(rawContent))
         val start = stripped.indexOf('[')
         val end = stripped.lastIndexOf(']')
         if (start == -1 || end <= start) return emptyList()
@@ -554,6 +663,8 @@ class ClassroomAiAssistant(
         private const val MAX_TRANSCRIPT_CHARS = 12_000
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
+        private val UNCLOSED_THINK_REGEX = Regex("<think>[\\s\\S]*$", RegexOption.IGNORE_CASE)
+        private val RETRYABLE_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
 
         private const val QUESTION_RADAR_SYSTEM_PROMPT =
             "你是课堂实时助教，擅长从冗长、口语化、掺杂杂音的课堂实录中精准提取老师向学生提出的知识性问题，并给出极速救场答案。\n" +
