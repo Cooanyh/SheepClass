@@ -65,6 +65,7 @@ SheepClass/
 ├── scripts/               # 发版清单生成脚本 (generate-oss-manifest.ps1)
 ├── doc/                   # 本地开发交接文档与进度日志 (HANDOFF.md, programs.md)
 ├── LICENSE                # GNU GPL v3.0 开源协议
+├── THIRD_PARTY_NOTICES.md # 第三方开源组件与模型许可声明
 └── README.md
 ```
 
@@ -82,6 +83,12 @@ SheepClass/
 # 安装到已连接的 Android 设备
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+---
+
+## 致谢与第三方许可
+
+本项目的端侧语音与界面能力基于 **Jetpack Compose**、**OkHttp**、**Silero VAD (`android-vad`)**、**Sherpa-ONNX**、**ONNX Runtime** 与 **SenseVoice** 等优秀开源项目构建。完整的组件清单、模型来源及对应开源协议请参见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 ---
 
