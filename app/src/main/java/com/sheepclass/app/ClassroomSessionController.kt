@@ -744,7 +744,8 @@ class ClassroomSessionController(
             ) {
                 val decision = QuestionRadarDetector.evaluateCandidate(utt.text, slidingCandidate)
                 if (decision != QuestionTriggerDecision.IGNORE) {
-                    val targetCandidate = if (QuestionRadarDetector.hasQuestionSignal(utt.text) && recentTimedUtterances.isEmpty()) {
+                    val targetCandidate = if (QuestionRadarDetector.hasQuestionSignal(utt.text)) {
+                        // Current utterance is already a self-contained question; don't glue earlier answered questions onto it
                         utt.text
                     } else if (slidingCandidate.length > utt.text.length) {
                         slidingCandidate
@@ -825,6 +826,8 @@ class ClassroomSessionController(
 
         if (!isDup) {
             recentCandidateWindow.record(targetCandidate, nowMs)
+            // Clear sliding stitch buffer so an answered question never bleeds into the next question
+            recentTimedUtterances.clear()
             val recentlyAnsweredSnapshot = answeredQuestionWindow.recentTexts(nowMs)
             launchQuestionRadarJob(
                 sessionId = sessionId,

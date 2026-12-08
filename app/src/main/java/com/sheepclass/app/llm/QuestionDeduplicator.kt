@@ -26,6 +26,10 @@ object QuestionDeduplicator {
         "谁来回答",
         "来回答一下",
         "来回答",
+        "那你告诉我",
+        "那你提到",
+        "告诉我",
+        "那你",
         "告诉我们一下",
         "告诉我们",
         "大家想一想",
@@ -41,6 +45,14 @@ object QuestionDeduplicator {
         "顺便说一下",
         "请问一下",
         "请问",
+        "是什么东西",
+        "是什么",
+        "又是啥",
+        "是啥",
+        "进行解释",
+        "解释一下",
+        "这个",
+        "那个",
         "那么"
     )
     private val TRAILING_PARTICLES = setOf('啊', '呢', '吗', '吧', '呀', '嘛', '哦', '哈')
@@ -84,7 +96,7 @@ object QuestionDeduplicator {
         if (jaccard >= 0.55f) return true
         val minGrams = minOf(gramsA.size, gramsB.size)
         val overlapCoeff = if (minGrams > 0) intersection.toFloat() / minGrams.toFloat() else 0f
-        return minOf(coreA.length, coreB.length) >= 5 && overlapCoeff >= 0.65f
+        return minOf(coreA.length, coreB.length) >= 6 && intersection >= 4 && overlapCoeff >= 0.78f
     }
 
     private fun bigrams(s: String): Set<String> {

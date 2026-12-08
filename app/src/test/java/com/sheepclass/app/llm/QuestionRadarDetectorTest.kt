@@ -76,4 +76,21 @@ class QuestionRadarDetectorTest {
             )
         )
     }
+
+    @Test
+    fun consecutiveDistinctMathQuestionsAreNotBlockedAsDuplicates() {
+        val q1 = "那你告诉我，这个洛必达法则是什么东西？"
+        val q2 = "那你提到极限，这个极限又是啥？"
+        val q3 = "那你告诉我，极限是什么？"
+        val q4 = "极限并不是无穷，对无穷和极限的关系进行解释吧？"
+
+        assertFalse(QuestionDeduplicator.isSemanticallyDuplicate(q2, q1))
+        assertFalse(QuestionDeduplicator.isSemanticallyDuplicate(q3, q1))
+        assertFalse(QuestionDeduplicator.isSemanticallyDuplicate(q4, q1))
+        assertFalse(QuestionDeduplicator.isSemanticallyDuplicate(q4, q3))
+
+        assertEquals(QuestionTriggerDecision.TRIGGER_NOW, QuestionRadarDetector.evaluateCandidate(q2, q2))
+        assertEquals(QuestionTriggerDecision.TRIGGER_NOW, QuestionRadarDetector.evaluateCandidate(q3, q3))
+        assertEquals(QuestionTriggerDecision.TRIGGER_NOW, QuestionRadarDetector.evaluateCandidate(q4, q4))
+    }
 }

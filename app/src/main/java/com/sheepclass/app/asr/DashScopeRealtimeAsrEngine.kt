@@ -74,6 +74,8 @@ class DashScopeRealtimeAsrEngine(
     @Volatile
     private var lastSpeechActivityMs: Long = 0L
     @Volatile
+    private var lastElapsedMs: Long = 0L
+    @Volatile
     private var sentenceCounter: Long = 0L
 
     private val socketLock = Any()
@@ -115,6 +117,7 @@ class DashScopeRealtimeAsrEngine(
         billedBytesSinceReport.set(0L)
         packetAccumulator.reset()
         pendingAudioBuffer.clear()
+        lastElapsedMs = 0L
         lastSpeechActivityMs = System.currentTimeMillis()
         openSocketInternal(isReconnect = false)
     }
@@ -125,6 +128,7 @@ class DashScopeRealtimeAsrEngine(
         currentElapsedMs: Long
     ) {
         if (manuallyClosed.get()) return
+        lastElapsedMs = currentElapsedMs
         val now = System.currentTimeMillis()
 
         if (boostedFrames.isNotEmpty()) {
@@ -179,7 +183,7 @@ class DashScopeRealtimeAsrEngine(
         }
         if (canFinish && ws != null) {
             if (isQwen) {
-                runCatching { ws.send(buildQwenCommitJson()) }
+                // server_vad mode auto-commits; only send session.finish to avoid empty-buffer commit error
                 runCatching { ws.send(buildQwenFinishJson()) }
             } else if (taskId.isNotEmpty()) {
                 runCatching { ws.send(buildFinishTaskJson(taskId)) }
@@ -218,7 +222,6 @@ class DashScopeRealtimeAsrEngine(
             }
             if (ws != null) {
                 if (isQwen) {
-                    runCatching { ws.send(buildQwenCommitJson()) }
                     runCatching { ws.send(buildQwenFinishJson()) }
                 } else if (taskId.isNotEmpty()) {
                     runCatching { ws.send(buildFinishTaskJson(taskId)) }
@@ -434,14 +437,15 @@ class DashScopeRealtimeAsrEngine(
                 _events.emit(AsrEngineEvent.DraftUpdated(""))
                 if (clean.isNotEmpty()) {
                     val seq = ++sentenceCounter
+                    val ts = lastElapsedMs
                     _events.emit(
                         AsrEngineEvent.UtteranceFinalized(
                             listOf(
                                 FinalizedUtterance(
                                     utteranceKey = "ds-qwen-$epoch-$seq",
                                     text = clean,
-                                    startTimeMs = 0L,
-                                    endTimeMs = 0L,
+                                    startTimeMs = ts,
+                                    endTimeMs = ts,
                                     isUpdate = false
                                 )
                             )
@@ -454,6 +458,12 @@ class DashScopeRealtimeAsrEngine(
                 val errObj = root["error"]?.jsonObject
                 val errCode = errObj?.get("code")?.jsonPrimitive?.contentOrNull.orEmpty()
                 val errMsg = errObj?.get("message")?.jsonPrimitive?.contentOrNull ?: "百炼 Qwen3 实时识别异常"
+                val benignCommitError = finishingStream.get() ||
+                    standbyIdle.get() ||
+                    manuallyClosed.get() ||
+                    errMsg.contains("committing input audio buffer", ignoreCase = true)
+                if (benignCommitError) return
+
                 val fatal = errCode.contains("InvalidApiKey", ignoreCase = true) ||
                     errCode.contains("Unauthorized", ignoreCase = true)
                 if (fatal) {
