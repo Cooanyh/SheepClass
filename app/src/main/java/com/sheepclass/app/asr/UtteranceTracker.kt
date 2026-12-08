@@ -1,10 +1,13 @@
 package com.sheepclass.app.asr
 
+import kotlin.math.abs
+
 data class FinalizedUtterance(
     val utteranceKey: String,
     val text: String,
     val startTimeMs: Long,
-    val endTimeMs: Long
+    val endTimeMs: Long,
+    val isUpdate: Boolean = false
 )
 
 data class UtteranceUpdateResult(
@@ -14,12 +17,24 @@ data class UtteranceUpdateResult(
 
 /**
  * Reconciles cumulative snapshots returned by Volcengine bigmodel_async into
- * immutable finalized sentences (definite == true) and a live draft string (definite == false).
+ * finalized sentences (definite == true) and a live draft string (definite == false).
+ *
+ * Tracks finalized utterances by start_time window rather than array index so that:
+ * 1) Server sliding-window index shifts never drop newly finalized sentences;
+ * 2) Second-pass rescoring or appended speaker clauses update the existing sentence in place.
  */
 class UtteranceTracker {
 
+    private data class TrackedUtterance(
+        val key: String,
+        var startTimeMs: Long,
+        var endTimeMs: Long,
+        var text: String
+    )
+
     private var connectionEpoch: Long = 0L
-    private val committedKeys = HashSet<String>()
+    private var nextUtteranceSeq: Int = 0
+    private val committedUtterances = ArrayList<TrackedUtterance>()
     private var latestDraftText: String = ""
     private var latestDraftStartMs: Long = 0L
     private var latestDraftEndMs: Long = 0L
@@ -28,6 +43,8 @@ class UtteranceTracker {
     @Synchronized
     fun onNewConnectionEpoch(epoch: Long) {
         connectionEpoch = epoch
+        nextUtteranceSeq = 0
+        committedUtterances.clear()
         latestDraftText = ""
         latestDraftStartMs = 0L
         latestDraftEndMs = 0L
@@ -51,22 +68,47 @@ class UtteranceTracker {
         var draftEnd = 0L
 
         if (utterances.isNotEmpty()) {
-            utterances.forEachIndexed { index, utt ->
+            for (utt in utterances) {
                 val cleanText = utt.text.trim()
-                val key = "$connectionEpoch:$index"
+                if (cleanText.isEmpty()) continue
 
                 if (utt.definite) {
-                    if (cleanText.isNotEmpty() && committedKeys.add(key)) {
+                    val existing = findMatchingCommitted(utt.start_time, utt.end_time, cleanText)
+                    if (existing != null) {
+                        if (cleanText != existing.text) {
+                            existing.text = cleanText
+                            existing.endTimeMs = maxOf(existing.endTimeMs, utt.end_time)
+                            newlyFinalized.add(
+                                FinalizedUtterance(
+                                    utteranceKey = existing.key,
+                                    text = cleanText,
+                                    startTimeMs = existing.startTimeMs,
+                                    endTimeMs = existing.endTimeMs,
+                                    isUpdate = true
+                                )
+                            )
+                        }
+                    } else {
+                        val key = "$connectionEpoch:${nextUtteranceSeq++}:${utt.start_time}"
+                        committedUtterances.add(
+                            TrackedUtterance(
+                                key = key,
+                                startTimeMs = utt.start_time,
+                                endTimeMs = utt.end_time,
+                                text = cleanText
+                            )
+                        )
                         newlyFinalized.add(
                             FinalizedUtterance(
                                 utteranceKey = key,
                                 text = cleanText,
                                 startTimeMs = utt.start_time,
-                                endTimeMs = utt.end_time
+                                endTimeMs = utt.end_time,
+                                isUpdate = false
                             )
                         )
                     }
-                } else if (cleanText.isNotEmpty()) {
+                } else {
                     if (draftBuilder.isEmpty()) {
                         draftStart = utt.start_time
                     }
@@ -107,26 +149,52 @@ class UtteranceTracker {
     @Synchronized
     fun resetAll() {
         connectionEpoch = 0L
-        committedKeys.clear()
+        nextUtteranceSeq = 0
+        committedUtterances.clear()
         latestDraftText = ""
         latestDraftStartMs = 0L
         latestDraftEndMs = 0L
         lastSubmittedTextSnapshot = ""
     }
 
+    private fun findMatchingCommitted(
+        startTimeMs: Long,
+        endTimeMs: Long,
+        cleanText: String
+    ): TrackedUtterance? {
+        if (startTimeMs == 0L && endTimeMs == 0L) {
+            return committedUtterances.lastOrNull { it.text == cleanText }
+        }
+        return committedUtterances.lastOrNull { existing ->
+            abs(existing.startTimeMs - startTimeMs) <= TIME_MATCH_TOLERANCE_MS
+        }
+    }
+
     private fun flushPendingDraftInternal(): List<FinalizedUtterance> {
         val clean = latestDraftText.trim()
         if (clean.isEmpty()) return emptyList()
-        val key = "$connectionEpoch:tail:${System.nanoTime()}"
-        committedKeys.add(key)
+        val key = "$connectionEpoch:tail:${nextUtteranceSeq++}:${System.nanoTime()}"
+        committedUtterances.add(
+            TrackedUtterance(
+                key = key,
+                startTimeMs = latestDraftStartMs,
+                endTimeMs = latestDraftEndMs,
+                text = clean
+            )
+        )
         latestDraftText = ""
         return listOf(
             FinalizedUtterance(
                 utteranceKey = key,
                 text = clean,
                 startTimeMs = latestDraftStartMs,
-                endTimeMs = latestDraftEndMs
+                endTimeMs = latestDraftEndMs,
+                isUpdate = false
             )
         )
+    }
+
+    companion object {
+        private const val TIME_MATCH_TOLERANCE_MS = 250L
     }
 }

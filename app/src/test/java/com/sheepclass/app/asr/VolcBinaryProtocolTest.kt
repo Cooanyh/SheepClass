@@ -30,6 +30,9 @@ class VolcBinaryProtocolTest {
         assertEquals("true", reqObj["enable_punc"]!!.jsonPrimitive.content)
         assertEquals("true", reqObj["enable_ddc"]!!.jsonPrimitive.content)
         assertEquals("true", reqObj["show_utterances"]!!.jsonPrimitive.content)
+        assertEquals("550", reqObj["end_window_size"]!!.jsonPrimitive.content)
+        assertEquals("1000", reqObj["force_to_speech_time"]!!.jsonPrimitive.content)
+        assertEquals("5000", reqObj["vad_segment_duration"]!!.jsonPrimitive.content)
 
         val contextStr = reqObj["corpus"]!!.jsonObject["context"]!!.jsonPrimitive.content
         val hotwordsArr = volcJson.parseToJsonElement(contextStr).jsonObject["hotwords"]!!.jsonArray

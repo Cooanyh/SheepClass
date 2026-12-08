@@ -51,6 +51,20 @@ interface ClassroomDao {
     @Query("DELETE FROM classroom_sessions WHERE id = :sessionId")
     suspend fun deleteSessionById(sessionId: Long)
 
+    @Query(
+        "UPDATE classroom_sessions SET polishedFullText = :polishedFullText, classReportMarkdown = :classReportMarkdown, mindMapJson = :mindMapJson, updatedAt = :updatedAt WHERE id = :sessionId"
+    )
+    suspend fun updateSessionAiArtifacts(
+        sessionId: Long,
+        polishedFullText: String,
+        classReportMarkdown: String,
+        mindMapJson: String,
+        updatedAt: Long
+    )
+
+    @Query("UPDATE classroom_sessions SET flashcardsJson = :flashcardsJson, updatedAt = :updatedAt WHERE id = :sessionId")
+    suspend fun updateSessionFlashcards(sessionId: Long, flashcardsJson: String, updatedAt: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSegment(segment: TranscriptSegmentEntity): Long
 
@@ -63,11 +77,20 @@ interface ClassroomDao {
     @Query("SELECT MAX(sequenceIndex) FROM transcript_segments WHERE sessionId = :sessionId")
     suspend fun getMaxSequenceIndex(sessionId: Long): Int?
 
+    @Query("SELECT * FROM transcript_segments WHERE sessionId = :sessionId AND utteranceKey = :utteranceKey LIMIT 1")
+    suspend fun getSegmentByUtteranceKey(sessionId: Long, utteranceKey: String): TranscriptSegmentEntity?
+
+    @Query("UPDATE transcript_segments SET rawText = :rawText, endTimeMs = :endTimeMs, refinedText = NULL, isRefined = 0 WHERE id = :segmentId")
+    suspend fun updateSegmentRawText(segmentId: Long, rawText: String, endTimeMs: Long)
+
     @Query("UPDATE transcript_segments SET refinedText = :refinedText, isRefined = 1 WHERE id = :segmentId")
     suspend fun updateRefinedText(segmentId: Long, refinedText: String)
 
     @Query("UPDATE transcript_segments SET isStarred = :isStarred WHERE id = :segmentId")
     suspend fun updateStarred(segmentId: Long, isStarred: Boolean)
+
+    @Query("UPDATE transcript_segments SET tag = :tag WHERE id = :segmentId")
+    suspend fun updateSegmentTag(segmentId: Long, tag: String)
 
     @Query(
         """
@@ -88,4 +111,37 @@ interface ClassroomDao {
         """
     )
     fun observeSessionSummaries(query: String): Flow<List<SessionSummaryRow>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTeacherQuestion(question: TeacherQuestionEntity): Long
+
+    @Query("SELECT * FROM teacher_questions WHERE sessionId = :sessionId ORDER BY createdAt DESC, id DESC")
+    fun observeTeacherQuestions(sessionId: Long): Flow<List<TeacherQuestionEntity>>
+
+    @Query("SELECT * FROM teacher_questions WHERE sessionId = :sessionId ORDER BY createdAt ASC, id ASC")
+    suspend fun getTeacherQuestionsOnce(sessionId: Long): List<TeacherQuestionEntity>
+
+    @Query("UPDATE teacher_questions SET isDismissed = 1 WHERE id = :questionId")
+    suspend fun dismissTeacherQuestion(questionId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChatMessage(message: SessionChatMessageEntity): Long
+
+    @Query("SELECT * FROM session_chat_messages WHERE sessionId = :sessionId ORDER BY createdAt ASC, id ASC")
+    fun observeChatMessages(sessionId: Long): Flow<List<SessionChatMessageEntity>>
+
+    @Query("SELECT * FROM session_chat_messages WHERE sessionId = :sessionId ORDER BY createdAt ASC, id ASC")
+    suspend fun getChatMessagesOnce(sessionId: Long): List<SessionChatMessageEntity>
+
+    @Query("DELETE FROM session_chat_messages WHERE sessionId = :sessionId")
+    suspend fun clearChatMessages(sessionId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertUsageCostRecord(record: UsageCostRecordEntity): Long
+
+    @Query("SELECT * FROM usage_cost_records ORDER BY createdAt DESC, id DESC")
+    fun observeAllUsageCostRecords(): Flow<List<UsageCostRecordEntity>>
+
+    @Query("DELETE FROM usage_cost_records")
+    suspend fun clearAllUsageCostRecords()
 }

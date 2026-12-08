@@ -2,6 +2,7 @@ package com.sheepclass.app.asr
 
 import com.sheepclass.app.data.prefs.AppSettings
 import com.sheepclass.app.data.prefs.AsrAuthMode
+import com.sheepclass.app.data.prefs.AsrEngineType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
@@ -86,6 +87,7 @@ class VolcAsrClientTest {
 
         client.connect(
             settings = AppSettings(
+                asrEngineType = AsrEngineType.VOLC_REALTIME,
                 authMode = AsrAuthMode.SINGLE_KEY,
                 asrEndpoint = wsUrl,
                 asrResourceId = "volc.seedasr.sauc.duration",
@@ -144,6 +146,7 @@ class VolcAsrClientTest {
         val client = VolcAsrClient(okHttpClient)
         client.connect(
             settings = AppSettings(
+                asrEngineType = AsrEngineType.VOLC_REALTIME,
                 authMode = AsrAuthMode.LEGACY_DUAL_KEY,
                 asrEndpoint = wsUrl,
                 asrResourceId = "volc.bigasr.sauc.duration",

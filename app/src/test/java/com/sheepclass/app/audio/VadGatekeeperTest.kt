@@ -73,4 +73,22 @@ class VadGatekeeperTest {
         assertTrue(res.isSpeechActive)
         assertEquals(listOf(42), res.framesToSend.map { it[0].toInt() })
     }
+
+    @Test
+    fun energyFallbackTriggersAndFlushesPreRollEvenWhenSileroReturnsFalse() {
+        val detector = FakeSpeechDetector().apply { nextIsSpeech = false }
+        val gate = VadGatekeeper(detector = detector, preRollFrames = 5, energyFallbackRms = 180.0)
+
+        for (tag in 1..6) {
+            val res = gate.processFrame(taggedFrame(tag.toShort()))
+            assertTrue(res.framesToSend.isEmpty())
+            assertFalse(res.isSpeechActive)
+        }
+
+        // Quiet speech amplified by DSP to RMS 300 >= 180 should trigger even if Silero returns false
+        val voiced = gate.processFrame(taggedFrame(300))
+        assertTrue(voiced.isSpeechActive)
+        assertTrue(voiced.speechJustStarted)
+        assertEquals(listOf(2, 3, 4, 5, 6, 300), voiced.framesToSend.map { it[0].toInt() })
+    }
 }

@@ -1,24 +1,28 @@
 package com.sheepclass.app
 
 import android.content.Context
-import com.sheepclass.app.asr.AsrClientEvent
 import com.sheepclass.app.asr.AsrConnectionState
+import com.sheepclass.app.asr.AsrEngine
+import com.sheepclass.app.asr.AsrEngineEvent
+import com.sheepclass.app.asr.AsrEngineFactory
 import com.sheepclass.app.asr.FinalizedUtterance
-import com.sheepclass.app.asr.UtteranceTracker
-import com.sheepclass.app.asr.VolcAsrClient
 import com.sheepclass.app.audio.AudioCaptureEngine
 import com.sheepclass.app.audio.AudioEffectStatus
 import com.sheepclass.app.audio.DspConfig
+import com.sheepclass.app.audio.DspMetrics
 import com.sheepclass.app.audio.FarFieldDspProcessor
-import com.sheepclass.app.audio.PcmPacketAccumulator
 import com.sheepclass.app.audio.RecordingForegroundService
 import com.sheepclass.app.audio.SileroSpeechDetector
 import com.sheepclass.app.audio.VadGatekeeper
 import com.sheepclass.app.data.ClassroomRepository
+import com.sheepclass.app.data.UsageCostTracker
 import com.sheepclass.app.data.db.ClassroomSessionEntity
+import com.sheepclass.app.data.db.SegmentTag
+import com.sheepclass.app.data.db.TeacherQuestionEntity
 import com.sheepclass.app.data.db.TranscriptSegmentEntity
 import com.sheepclass.app.data.prefs.AppSettings
 import com.sheepclass.app.data.prefs.SettingsRepository
+import com.sheepclass.app.llm.ClassroomAiAssistant
 import com.sheepclass.app.llm.TranscriptRefiner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +58,14 @@ data class SessionRuntimeState(
     val isSpeechActive: Boolean = false,
     val audioEffectStatus: AudioEffectStatus = AudioEffectStatus(),
     val errorMessage: String? = null,
-    val refiningCount: Int = 0
+    val refiningCount: Int = 0,
+    val activeTeacherQuestion: TeacherQuestionEntity? = null,
+    val isAnalyzingQuestion: Boolean = false,
+    val isGeneratingPostClass: Boolean = false,
+    val postClassReadySessionId: Long? = null,
+    val catchupPoints: List<String> = emptyList(),
+    val isGeneratingCatchup: Boolean = false,
+    val pendingQuickTag: String = ""
 ) {
     val isRecording: Boolean get() = recordingState == RecordingState.RECORDING
     val isPaused: Boolean get() = recordingState == RecordingState.PAUSED
@@ -67,7 +78,10 @@ class ClassroomSessionController(
     private val settingsRepository: SettingsRepository,
     private val classroomRepository: ClassroomRepository,
     private val transcriptRefiner: TranscriptRefiner,
-    okHttpClient: OkHttpClient
+    private val classroomAiAssistant: ClassroomAiAssistant,
+    private val okHttpClient: OkHttpClient,
+    private val httpOkHttpClient: OkHttpClient = okHttpClient,
+    private val usageCostTracker: UsageCostTracker? = null
 ) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val frameDispatcher = Dispatchers.Default.limitedParallelism(1)
@@ -75,9 +89,11 @@ class ClassroomSessionController(
 
     private val audioCaptureEngine = AudioCaptureEngine()
     val dspProcessor = FarFieldDspProcessor()
-    private val packetAccumulator = PcmPacketAccumulator(targetFramesPerPacket = 4)
-    private val asrClient = VolcAsrClient(okHttpClient)
-    private val utteranceTracker = UtteranceTracker()
+
+    @Volatile
+    private var activeAsrEngine: AsrEngine? = null
+    private var engineStateJob: Job? = null
+    private var engineEventsJob: Job? = null
 
     @Volatile
     private var vadGatekeeper: VadGatekeeper? = null
@@ -89,16 +105,20 @@ class ClassroomSessionController(
     @Volatile
     private var latestSettings: AppSettings = AppSettings()
 
-    private var lastProcessedEpoch: Long = -1L
     private var reconnectTimeOffsetMs: Long = 0L
+    private var recordingSegmentStartElapsedMs: Long = 0L
     private val pendingRefineBuffer = ArrayList<TranscriptSegmentEntity>()
     private var previousFinalTextForRefine: String? = null
+    private var pendingRefineFlushJob: Job? = null
     private val refineBufferMutex = Mutex()
+    private val checkedQuestionKeys = HashSet<String>()
+    private val recentContextSentences = ArrayDeque<String>(6)
 
     private val _runtimeState = MutableStateFlow(SessionRuntimeState())
     val runtimeState: StateFlow<SessionRuntimeState> = _runtimeState.asStateFlow()
 
     val audioLevelFlow: StateFlow<Float> = dspProcessor.audioLevelFlow
+    val dspMetricsFlow: StateFlow<DspMetrics> = dspProcessor.metricsFlow
 
     init {
         ioScope.launch {
@@ -117,22 +137,11 @@ class ClassroomSessionController(
                     DspConfig(
                         maxGain = settings.dspMaxGain,
                         noiseGateRms = settings.dspNoiseGateRms,
-                        targetRms = settings.dspTargetRms
+                        targetRms = settings.dspTargetRms,
+                        speechClarityBoost = settings.speechClarityBoost
                     )
                 )
                 vadGatekeeper?.vadEnabled = settings.vadEnabled
-            }
-        }
-
-        ioScope.launch {
-            asrClient.connectionState.collect { connState ->
-                _runtimeState.update { it.copy(connectionState = connState) }
-            }
-        }
-
-        ioScope.launch {
-            asrClient.events.collect { event ->
-                handleAsrEvent(event)
             }
         }
     }
@@ -146,7 +155,7 @@ class ClassroomSessionController(
 
         if (!settings.hasValidAsrCredentials()) {
             _runtimeState.update {
-                it.copy(errorMessage = "请先在右上角「设置」中配置火山引擎 ASR 鉴权密钥")
+                it.copy(errorMessage = "请先在右上角「设置」中配置「${settings.asrEngineType.shortName}」密钥或服务地址")
             }
             return@withLock
         }
@@ -160,13 +169,15 @@ class ClassroomSessionController(
         }
 
         if (current.isIdle) {
-            utteranceTracker.resetAll()
-            lastProcessedEpoch = -1L
             reconnectTimeOffsetMs = session.durationMs
             refineBufferMutex.withLock {
+                pendingRefineFlushJob?.cancel()
+                pendingRefineFlushJob = null
                 pendingRefineBuffer.clear()
                 previousFinalTextForRefine = null
             }
+            checkedQuestionKeys.clear()
+            recentContextSentences.clear()
         } else {
             reconnectTimeOffsetMs = _runtimeState.value.elapsedMs
         }
@@ -177,10 +188,10 @@ class ClassroomSessionController(
             DspConfig(
                 maxGain = settings.dspMaxGain,
                 noiseGateRms = settings.dspNoiseGateRms,
-                targetRms = settings.dspTargetRms
+                targetRms = settings.dspTargetRms,
+                speechClarityBoost = settings.speechClarityBoost
             )
         )
-        packetAccumulator.reset()
 
         val gate = ensureVadGatekeeper(settings.vadEnabled)
         gate.reset()
@@ -191,8 +202,10 @@ class ClassroomSessionController(
                 errorMessage = null
             )
         }
+        recordingSegmentStartElapsedMs = _runtimeState.value.elapsedMs
 
-        asrClient.connect(
+        val engine = recreateAsrEngine(settings)
+        engine.start(
             settings = settings,
             hotwords = hotwords,
             uid = "sheepclass-${session.id}"
@@ -202,6 +215,7 @@ class ClassroomSessionController(
         startTimerLoop(session.id)
 
         audioCaptureEngine.start(
+            enableHardwareNs = settings.hardwareNsEnabled,
             onFrame = { frame ->
                 frameChannel?.trySend(frame)
             },
@@ -230,10 +244,11 @@ class ClassroomSessionController(
         if (!current.isRecording) return@withLock
 
         stopCapturePipelineLocked()
-        asrClient.finishAndClose(waitForLastMs = 800L)
-        flushRemainingDraftLocked()
+        activeAsrEngine?.finishAndClose(waitForLastMs = 800L)
+        _runtimeState.update { it.copy(draftText = "") }
 
         val elapsed = _runtimeState.value.elapsedMs
+        recordingSegmentStartElapsedMs = elapsed
         if (current.sessionId > 0L) {
             classroomRepository.updateDurationAndState(
                 sessionId = current.sessionId,
@@ -265,14 +280,15 @@ class ClassroomSessionController(
         stopCapturePipelineLocked()
 
         if (current.recordingState != RecordingState.IDLE) {
-            asrClient.finishAndClose(waitForLastMs = 1200L)
-            flushRemainingDraftLocked()
+            activeAsrEngine?.finishAndClose(waitForLastMs = 1200L)
+            _runtimeState.update { it.copy(draftText = "") }
         } else {
-            asrClient.closeImmediately()
+            activeAsrEngine?.closeImmediately()
         }
 
         val sessionId = _runtimeState.value.sessionId
         val elapsed = _runtimeState.value.elapsedMs
+        recordingSegmentStartElapsedMs = elapsed
         if (sessionId > 0L) {
             classroomRepository.updateDurationAndState(
                 sessionId = sessionId,
@@ -280,6 +296,7 @@ class ClassroomSessionController(
                 isEnded = true
             )
             flushPendingRefinementBatch(sessionId)
+            launchPostClassSummaryIfEnabled(sessionId)
         }
 
         _runtimeState.update {
@@ -298,15 +315,40 @@ class ClassroomSessionController(
         if (_runtimeState.value.recordingState != RecordingState.IDLE) {
             return@withLock
         }
-        utteranceTracker.resetAll()
-        lastProcessedEpoch = -1L
         reconnectTimeOffsetMs = 0L
         refineBufferMutex.withLock {
             pendingRefineBuffer.clear()
             previousFinalTextForRefine = null
         }
+        checkedQuestionKeys.clear()
+        recentContextSentences.clear()
         val session = classroomRepository.createNewSession()
         setCurrentSessionState(session)
+    }
+
+    suspend fun resumeHistoricalSession(sessionId: Long): Boolean = lifecycleMutex.withLock {
+        if (_runtimeState.value.recordingState != RecordingState.IDLE) {
+            return@withLock false
+        }
+        val session = classroomRepository.getSessionById(sessionId) ?: return@withLock false
+        if (session.isEnded) {
+            classroomRepository.updateDurationAndState(
+                sessionId = sessionId,
+                durationMs = session.durationMs,
+                isEnded = false
+            )
+        }
+        reconnectTimeOffsetMs = session.durationMs
+        refineBufferMutex.withLock {
+            pendingRefineFlushJob?.cancel()
+            pendingRefineFlushJob = null
+            pendingRefineBuffer.clear()
+            previousFinalTextForRefine = null
+        }
+        checkedQuestionKeys.clear()
+        recentContextSentences.clear()
+        setCurrentSessionState(session.copy(isEnded = false))
+        true
     }
 
     suspend fun updateCurrentSessionTitle(newTitle: String) {
@@ -335,11 +377,104 @@ class ClassroomSessionController(
         _runtimeState.update { it.copy(errorMessage = null) }
     }
 
+    fun dismissActiveQuestion() {
+        val q = _runtimeState.value.activeTeacherQuestion
+        _runtimeState.update { it.copy(activeTeacherQuestion = null) }
+        if (q != null) {
+            ioScope.launch {
+                classroomRepository.dismissTeacherQuestion(q.id)
+            }
+        }
+    }
+
+    fun clearPostClassReadyNotice() {
+        _runtimeState.update { it.copy(postClassReadySessionId = null) }
+    }
+
+    fun dismissCatchup() {
+        _runtimeState.update { it.copy(catchupPoints = emptyList()) }
+    }
+
+    fun requestRecentCatchup() {
+        val settings = latestSettings
+        if (!settings.hasValidLlmCredentials()) {
+            _runtimeState.update { it.copy(errorMessage = "请先在「设置」中填入 AI 助教密钥，才能使用走神速览") }
+            return
+        }
+        val sessionId = _runtimeState.value.sessionId
+        if (sessionId <= 0L || _runtimeState.value.isGeneratingCatchup) return
+
+        ioScope.launch {
+            _runtimeState.update { it.copy(isGeneratingCatchup = true) }
+            try {
+                val segments = classroomRepository.getSegmentsOnce(sessionId)
+                val recent = segments.takeLast(12).map { it.displayText }.toMutableList()
+                val draft = _runtimeState.value.draftText.trim()
+                if (draft.isNotEmpty()) {
+                    recent.add(draft)
+                }
+                if (recent.isEmpty()) {
+                    _runtimeState.update { it.copy(errorMessage = "当前还没有讲课内容，稍等老师开口后再试") }
+                    return@launch
+                }
+                val session = classroomRepository.getSessionById(sessionId)
+                val contextText = if (session != null) {
+                    buildSessionContextText(
+                        hotwords = classroomRepository.decodeHotwords(session.hotwordsJson),
+                        outlineText = session.outlineText
+                    )
+                } else {
+                    ""
+                }
+                val points = classroomAiAssistant.summarizeRecentCatchup(
+                    settings = settings,
+                    outlineAndHotwords = contextText,
+                    recentSentences = recent
+                )
+                if (points.isNullOrEmpty()) {
+                    _runtimeState.update { it.copy(errorMessage = "速览总结失败，请检查网络或 AI 助教密钥") }
+                } else {
+                    _runtimeState.update { it.copy(catchupPoints = points) }
+                }
+            } finally {
+                _runtimeState.update { it.copy(isGeneratingCatchup = false) }
+            }
+        }
+    }
+
+    fun applyQuickTag(tag: String) {
+        val sessionId = _runtimeState.value.sessionId
+        if (sessionId <= 0L) return
+        val hasDraft = _runtimeState.value.draftText.isNotBlank()
+        if (hasDraft) {
+            val nextPending = if (_runtimeState.value.pendingQuickTag == tag) SegmentTag.NONE else tag
+            _runtimeState.update { it.copy(pendingQuickTag = nextPending) }
+            return
+        }
+        ioScope.launch {
+            val segments = classroomRepository.getSegmentsOnce(sessionId)
+            val lastSeg = segments.lastOrNull()
+            if (lastSeg != null) {
+                val newTag = if (lastSeg.tag == tag) SegmentTag.NONE else tag
+                classroomRepository.updateSegmentTag(lastSeg.id, newTag)
+            } else {
+                val nextPending = if (_runtimeState.value.pendingQuickTag == tag) SegmentTag.NONE else tag
+                _runtimeState.update { it.copy(pendingQuickTag = nextPending) }
+            }
+        }
+    }
+
+    fun updateSegmentTag(segmentId: Long, tag: String) {
+        ioScope.launch {
+            classroomRepository.updateSegmentTag(segmentId, tag)
+        }
+    }
+
     fun release() {
         ioScope.launch {
             lifecycleMutex.withLock {
                 stopCapturePipelineLocked()
-                asrClient.closeImmediately()
+                releaseAsrEngine()
                 vadGatekeeper?.close()
                 vadGatekeeper = null
                 RecordingForegroundService.stop(appContext)
@@ -357,7 +492,14 @@ class ClassroomSessionController(
                 elapsedMs = session.durationMs,
                 draftText = "",
                 isSpeechActive = false,
-                errorMessage = null
+                errorMessage = null,
+                activeTeacherQuestion = null,
+                isAnalyzingQuestion = false,
+                isGeneratingPostClass = false,
+                postClassReadySessionId = null,
+                catchupPoints = emptyList(),
+                isGeneratingCatchup = false,
+                pendingQuickTag = ""
             )
         }
     }
@@ -369,10 +511,43 @@ class ClassroomSessionController(
             return existing
         }
         val detector = SileroSpeechDetector(appContext)
-        return VadGatekeeper(detector = detector).also {
+        return VadGatekeeper(
+            detector = detector,
+            energyFallbackRms = 0.0
+        ).also {
             it.vadEnabled = vadEnabled
             vadGatekeeper = it
         }
+    }
+
+    private fun recreateAsrEngine(settings: AppSettings): AsrEngine {
+        releaseAsrEngine()
+        val engine = AsrEngineFactory.create(
+            engineType = settings.asrEngineType,
+            wsOkHttpClient = okHttpClient,
+            httpOkHttpClient = httpOkHttpClient
+        )
+        activeAsrEngine = engine
+        engineStateJob = ioScope.launch {
+            engine.connectionState.collect { connState ->
+                _runtimeState.update { it.copy(connectionState = connState) }
+            }
+        }
+        engineEventsJob = ioScope.launch {
+            engine.events.collect { event ->
+                handleAsrEngineEvent(event)
+            }
+        }
+        return engine
+    }
+
+    private fun releaseAsrEngine() {
+        engineStateJob?.cancel()
+        engineStateJob = null
+        engineEventsJob?.cancel()
+        engineEventsJob = null
+        activeAsrEngine?.closeImmediately()
+        activeAsrEngine = null
     }
 
     private fun startFrameWorker(gate: VadGatekeeper) {
@@ -382,23 +557,26 @@ class ClassroomSessionController(
 
         frameWorkerJob = ioScope.launch(frameDispatcher) {
             for (rawFrame in channel) {
-                val enhanced = dspProcessor.processFrame(rawFrame)
-                val result = gate.processFrame(enhanced)
+                // Stage 1: 80Hz HPF only before VAD so room noise is not inflated
+                val hpFrame = dspProcessor.applyHighPassOnly(rawFrame)
+                val result = gate.processFrame(hpFrame)
                 _runtimeState.update { it.copy(isSpeechActive = result.isSpeechActive) }
 
-                for (voicedFrame in result.framesToSend) {
-                    val packet = packetAccumulator.append(voicedFrame)
-                    if (packet != null) {
-                        asrClient.sendAudioChunk(packet)
+                // Stage 2: Apply adaptive RMS gain + soft limiter only on voiced frames
+                val boostedFrames = if (result.framesToSend.isEmpty()) {
+                    dspProcessor.applyGainAndLimit(hpFrame, isSpeech = false)
+                    emptyList()
+                } else {
+                    result.framesToSend.map { frame ->
+                        dspProcessor.applyGainAndLimit(frame, isSpeech = true)
                     }
                 }
 
-                if (result.speechJustEnded) {
-                    val tailPacket = packetAccumulator.flush()
-                    if (tailPacket != null) {
-                        asrClient.sendAudioChunk(tailPacket)
-                    }
-                }
+                activeAsrEngine?.onAudioFrame(
+                    vadResult = result,
+                    boostedFrames = boostedFrames,
+                    currentElapsedMs = _runtimeState.value.elapsedMs
+                )
             }
         }
     }
@@ -432,48 +610,39 @@ class ClassroomSessionController(
         frameChannel = null
         frameWorkerJob?.cancel()
         frameWorkerJob = null
-
-        val remainingPacket = packetAccumulator.flush()
-        if (remainingPacket != null) {
-            asrClient.sendAudioChunk(remainingPacket)
-        }
         dspProcessor.reset()
         vadGatekeeper?.reset()
     }
 
-    private suspend fun handleAsrEvent(event: AsrClientEvent) {
+    private suspend fun handleAsrEngineEvent(event: AsrEngineEvent) {
         when (event) {
-            is AsrClientEvent.ErrorOccurred -> {
+            is AsrEngineEvent.ErrorOccurred -> {
                 _runtimeState.update { it.copy(errorMessage = event.message) }
             }
 
-            is AsrClientEvent.FrameReceived -> {
-                if (event.epoch != lastProcessedEpoch) {
-                    if (lastProcessedEpoch != -1L) {
-                        reconnectTimeOffsetMs = _runtimeState.value.elapsedMs
-                    }
-                    lastProcessedEpoch = event.epoch
-                    utteranceTracker.onNewConnectionEpoch(event.epoch)
-                }
+            is AsrEngineEvent.DraftUpdated -> {
+                _runtimeState.update { it.copy(draftText = event.text) }
+            }
 
-                val update = utteranceTracker.processResponse(
-                    result = event.frame.payload.result,
-                    isLastPackage = event.frame.isLastPackage
-                )
-                _runtimeState.update { it.copy(draftText = update.activeDraftText) }
-
-                if (update.finalizedUtterances.isNotEmpty()) {
-                    persistFinalizedUtterances(update.finalizedUtterances)
+            is AsrEngineEvent.UtteranceFinalized -> {
+                if (event.utterances.isNotEmpty()) {
+                    persistFinalizedUtterances(event.utterances)
                 }
             }
-        }
-    }
 
-    private suspend fun flushRemainingDraftLocked() {
-        val remaining = utteranceTracker.flushPendingDraft()
-        _runtimeState.update { it.copy(draftText = "") }
-        if (remaining.isNotEmpty()) {
-            persistFinalizedUtterances(remaining)
+            is AsrEngineEvent.AudioBilled -> {
+                val sessionId = _runtimeState.value.sessionId
+                if (sessionId > 0L && event.durationMs > 0L) {
+                    usageCostTracker?.recordAsrUsage(
+                        sessionId = sessionId,
+                        sessionTitle = _runtimeState.value.sessionTitle,
+                        durationMs = event.durationMs,
+                        settings = latestSettings,
+                        providerIdOverride = event.providerId,
+                        modelNameOverride = event.modelName
+                    )
+                }
+            }
         }
     }
 
@@ -485,30 +654,69 @@ class ClassroomSessionController(
         for (utt in utterances) {
             val startMs = (baseOffset + utt.startTimeMs).coerceAtLeast(0L)
             val endMs = maxOf(startMs, baseOffset + utt.endTimeMs)
-            val saved = classroomRepository.appendFinalSegment(
+            val pendingTag = _runtimeState.value.pendingQuickTag
+            if (pendingTag.isNotEmpty() && !utt.isUpdate) {
+                _runtimeState.update { it.copy(pendingQuickTag = "") }
+            }
+            val saved = classroomRepository.upsertFinalSegment(
                 sessionId = sessionId,
                 utteranceKey = utt.utteranceKey,
                 rawText = utt.text,
                 startTimeMs = startMs,
-                endTimeMs = endMs
+                endTimeMs = endMs,
+                initialTag = if (!utt.isUpdate) pendingTag else SegmentTag.NONE
             )
 
             var batchToRefine: List<TranscriptSegmentEntity>? = null
             var prevContext: String? = null
 
-            refineBufferMutex.withLock {
-                pendingRefineBuffer.add(saved)
-                if (pendingRefineBuffer.size >= TranscriptRefiner.BATCH_SIZE) {
-                    batchToRefine = pendingRefineBuffer.toList()
-                    prevContext = previousFinalTextForRefine
-                    previousFinalTextForRefine = pendingRefineBuffer.last().rawText
-                    pendingRefineBuffer.clear()
+            if (!TranscriptRefiner.isTrivialFiller(utt.text)) {
+                val targetBatchSize = latestSettings.refineBatchSize.coerceIn(2, 12)
+                refineBufferMutex.withLock {
+                    val existingIdx = pendingRefineBuffer.indexOfFirst { it.id == saved.id }
+                    if (existingIdx >= 0) {
+                        pendingRefineBuffer[existingIdx] = saved
+                    } else {
+                        pendingRefineBuffer.add(saved)
+                    }
+                    pendingRefineFlushJob?.cancel()
+                    pendingRefineFlushJob = null
+                    if (pendingRefineBuffer.size >= targetBatchSize) {
+                        batchToRefine = pendingRefineBuffer.toList()
+                        prevContext = previousFinalTextForRefine
+                        previousFinalTextForRefine = pendingRefineBuffer.last().rawText
+                        pendingRefineBuffer.clear()
+                    } else if (latestSettings.hasValidRefineLlmCredentials()) {
+                        pendingRefineFlushJob = ioScope.launch {
+                            delay(REFINE_IDLE_FLUSH_DELAY_MS)
+                            flushPendingRefinementBatch(sessionId)
+                        }
+                    }
                 }
             }
 
             batchToRefine?.let { batch ->
                 launchRefineJob(sessionId, batch, prevContext)
             }
+
+            if (latestSettings.autoDetectTeacherQuestion &&
+                latestSettings.hasValidLlmCredentials() &&
+                classroomAiAssistant.looksLikeTeacherQuestion(utt.text) &&
+                checkedQuestionKeys.add("${utt.utteranceKey}:${utt.text}")
+            ) {
+                val contextSnapshot = recentContextSentences.toList()
+                launchQuestionRadarJob(
+                    sessionId = sessionId,
+                    utteranceKey = utt.utteranceKey,
+                    candidateSentence = utt.text,
+                    timestampMs = startMs,
+                    recentContext = contextSnapshot
+                )
+            }
+            while (recentContextSentences.size >= 5) {
+                recentContextSentences.removeFirst()
+            }
+            recentContextSentences.addLast(utt.text)
         }
     }
 
@@ -516,6 +724,8 @@ class ClassroomSessionController(
         var batch: List<TranscriptSegmentEntity> = emptyList()
         var prevContext: String? = null
         refineBufferMutex.withLock {
+            pendingRefineFlushJob?.cancel()
+            pendingRefineFlushJob = null
             if (pendingRefineBuffer.isNotEmpty()) {
                 batch = pendingRefineBuffer.toList()
                 prevContext = previousFinalTextForRefine
@@ -528,13 +738,104 @@ class ClassroomSessionController(
         }
     }
 
+    private fun launchQuestionRadarJob(
+        sessionId: Long,
+        utteranceKey: String,
+        candidateSentence: String,
+        timestampMs: Long,
+        recentContext: List<String>
+    ) {
+        val settings = latestSettings
+        if (!settings.hasValidRefineLlmCredentials()) return
+
+        ioScope.launch {
+            _runtimeState.update { it.copy(isAnalyzingQuestion = true) }
+            try {
+                val session = classroomRepository.getSessionById(sessionId) ?: return@launch
+                val contextText = buildSessionContextText(
+                    hotwords = classroomRepository.decodeHotwords(session.hotwordsJson),
+                    outlineText = session.outlineText
+                )
+                val analysis = classroomAiAssistant.analyzeTeacherQuestion(
+                    settings = settings,
+                    outlineAndHotwords = contextText,
+                    recentContextSentences = recentContext,
+                    candidateSentence = candidateSentence
+                ) ?: return@launch
+
+                if (analysis.isQuestion && analysis.shortAnswer.isNotBlank()) {
+                    val savedQuestion = classroomRepository.addTeacherQuestion(
+                        sessionId = sessionId,
+                        utteranceKey = utteranceKey,
+                        questionText = analysis.question.ifBlank { candidateSentence },
+                        shortAnswer = analysis.shortAnswer.trim(),
+                        detailedAnswer = analysis.detailedAnswer.trim(),
+                        timestampMs = timestampMs
+                    )
+                    _runtimeState.update { it.copy(activeTeacherQuestion = savedQuestion) }
+                }
+            } finally {
+                _runtimeState.update { it.copy(isAnalyzingQuestion = false) }
+            }
+        }
+    }
+
+    private fun launchPostClassSummaryIfEnabled(sessionId: Long) {
+        val settings = latestSettings
+        if (!settings.autoPostClassSummary || !settings.hasValidLlmCredentials()) return
+
+        ioScope.launch {
+            val segments = classroomRepository.getSegmentsOnce(sessionId)
+            if (segments.isEmpty()) return@launch
+            _runtimeState.update { it.copy(isGeneratingPostClass = true) }
+            try {
+                val session = classroomRepository.getSessionById(sessionId) ?: return@launch
+                val questions = classroomRepository.getTeacherQuestionsOnce(sessionId)
+                val contextText = buildSessionContextText(
+                    hotwords = classroomRepository.decodeHotwords(session.hotwordsJson),
+                    outlineText = session.outlineText
+                )
+                val artifacts = classroomAiAssistant.generatePostClassArtifacts(
+                    settings = settings,
+                    sessionTitle = session.title,
+                    outlineAndHotwords = contextText,
+                    segments = segments,
+                    questions = questions
+                ) ?: return@launch
+
+                classroomRepository.saveSessionAiArtifacts(
+                    sessionId = sessionId,
+                    polishedFullText = artifacts.polishedFullText,
+                    classReportMarkdown = artifacts.classReportMarkdown,
+                    mindMapJson = artifacts.mindMapJson
+                )
+                _runtimeState.update { it.copy(postClassReadySessionId = sessionId) }
+            } finally {
+                _runtimeState.update { it.copy(isGeneratingPostClass = false) }
+            }
+        }
+    }
+
+    private fun buildSessionContextText(hotwords: List<String>, outlineText: String): String {
+        return buildString {
+            if (hotwords.isNotEmpty()) {
+                append("关键词：")
+                append(hotwords.joinToString("、"))
+                append('\n')
+            }
+            if (outlineText.isNotBlank()) {
+                append(outlineText.trim())
+            }
+        }
+    }
+
     private fun launchRefineJob(
         sessionId: Long,
         batch: List<TranscriptSegmentEntity>,
         previousText: String?
     ) {
         val settings = latestSettings
-        if (!settings.hasValidLlmCredentials()) return
+        if (!settings.hasValidRefineLlmCredentials()) return
 
         ioScope.launch {
             _runtimeState.update { it.copy(refiningCount = it.refiningCount + 1) }
@@ -569,5 +870,9 @@ class ClassroomSessionController(
                 _runtimeState.update { it.copy(refiningCount = (it.refiningCount - 1).coerceAtLeast(0)) }
             }
         }
+    }
+
+    companion object {
+        private const val REFINE_IDLE_FLUSH_DELAY_MS = 15_000L
     }
 }

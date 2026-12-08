@@ -1,6 +1,7 @@
 package com.sheepclass.app.asr
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -77,5 +78,66 @@ class UtteranceTrackerTest {
         )
         assertEquals(listOf("下课前把作业提交一下"), res.finalizedUtterances.map { it.text })
         assertEquals("", res.activeDraftText)
+    }
+
+    @Test
+    fun secondPassOrAppendedClauseUpdatesExistingDefiniteUtteranceInsteadOfDropping() {
+        val tracker = UtteranceTracker()
+        tracker.onNewConnectionEpoch(1L)
+
+        val r1 = tracker.processResponse(
+            VolcAsrResult(
+                utterances = listOf(
+                    VolcUtterance(text = "大家看黑板", start_time = 1000, end_time = 2100, definite = true)
+                )
+            ),
+            isLastPackage = false
+        )
+        assertEquals(1, r1.finalizedUtterances.size)
+        assertFalse(r1.finalizedUtterances[0].isUpdate)
+        val firstKey = r1.finalizedUtterances[0].utteranceKey
+
+        // Speaker adds a trailing clause / second-pass rescoring updates the same utterance
+        val r2 = tracker.processResponse(
+            VolcAsrResult(
+                utterances = listOf(
+                    VolcUtterance(text = "大家看黑板，注意这个公式的边界条件", start_time = 1020, end_time = 3400, definite = true)
+                )
+            ),
+            isLastPackage = false
+        )
+        assertEquals(1, r2.finalizedUtterances.size)
+        assertTrue(r2.finalizedUtterances[0].isUpdate)
+        assertEquals(firstKey, r2.finalizedUtterances[0].utteranceKey)
+        assertEquals("大家看黑板，注意这个公式的边界条件", r2.finalizedUtterances[0].text)
+    }
+
+    @Test
+    fun slidingWindowResettingArrayIndexDoesNotDropNewUtterance() {
+        val tracker = UtteranceTracker()
+        tracker.onNewConnectionEpoch(1L)
+
+        val r1 = tracker.processResponse(
+            VolcAsrResult(
+                utterances = listOf(
+                    VolcUtterance(text = "第一句话。", start_time = 100, end_time = 900, definite = true)
+                )
+            ),
+            isLastPackage = false
+        )
+        assertEquals(1, r1.finalizedUtterances.size)
+
+        // Server drops old utterance from snapshot and places new sentence at index 0
+        val r2 = tracker.processResponse(
+            VolcAsrResult(
+                utterances = listOf(
+                    VolcUtterance(text = "第二句补充的话。", start_time = 1500, end_time = 2600, definite = true)
+                )
+            ),
+            isLastPackage = false
+        )
+        assertEquals(1, r2.finalizedUtterances.size)
+        assertFalse(r2.finalizedUtterances[0].isUpdate)
+        assertEquals("第二句补充的话。", r2.finalizedUtterances[0].text)
     }
 }

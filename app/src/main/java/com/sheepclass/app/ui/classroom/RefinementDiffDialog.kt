@@ -3,6 +3,8 @@ package com.sheepclass.app.ui.classroom
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +18,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -26,12 +29,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.sheepclass.app.data.ClassroomRepository
+import com.sheepclass.app.data.db.SegmentTag
 import com.sheepclass.app.data.db.TranscriptSegmentEntity
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SegmentDetailDialog(
     segment: TranscriptSegmentEntity,
     onToggleStar: () -> Unit,
+    onUpdateTag: (String) -> Unit = {},
     onCopy: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -100,6 +106,26 @@ fun SegmentDetailDialog(
                     )
                 }
 
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        SegmentTag.EXAM to "🔥 考点",
+                        SegmentTag.HOMEWORK to "📝 作业",
+                        SegmentTag.CONFUSED to "❓ 没听懂"
+                    ).forEach { (tagValue, label) ->
+                        val isSelected = segment.tag == tagValue
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                onUpdateTag(if (isSelected) SegmentTag.NONE else tagValue)
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -109,6 +135,7 @@ fun SegmentDetailDialog(
                             onToggleStar()
                             onDismiss()
                         },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
@@ -117,13 +144,14 @@ fun SegmentDetailDialog(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (segment.isStarred) "取消重点" else "标为重点")
+                        Text(if (segment.isStarred) "取消重点" else "标为重点", maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = {
                             onCopy(segment.displayText)
                             onDismiss()
                         },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
@@ -132,7 +160,7 @@ fun SegmentDetailDialog(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("复制句子")
+                        Text("复制句子", maxLines = 1, softWrap = false)
                     }
                 }
             }

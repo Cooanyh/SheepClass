@@ -167,7 +167,7 @@ class RecordingForegroundService : Service() {
         val toggleLabel = if (isPaused) "继续录音" else "暂停"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_sheep)
+            .setSmallIcon(R.drawable.sheepclass_icon_monochrome)
             .setContentTitle(title)
             .setContentText(statusText)
             .setContentIntent(openAppIntent)

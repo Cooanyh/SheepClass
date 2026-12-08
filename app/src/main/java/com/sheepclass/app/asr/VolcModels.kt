@@ -41,6 +41,9 @@ data class VolcRequestConfig(
     val enable_ddc: Boolean = true,
     val show_utterances: Boolean = true,
     val enable_nonstream: Boolean? = null,
+    val end_window_size: Int? = null,
+    val force_to_speech_time: Int? = null,
+    val vad_segment_duration: Int? = null,
     val corpus: VolcCorpus? = null
 )
 
@@ -110,11 +113,11 @@ object VolcRequestFactory {
     ): String {
         val contextJson = buildHotwordsContextJson(hotwords)
         val corpus = contextJson?.let { VolcCorpus(context = it) }
-        val nonstreamFlag = if (endpoint.contains("bigmodel_async", ignoreCase = true)) {
-            enableNonstream
-        } else {
-            null
-        }
+        val isAsyncEndpoint = endpoint.contains("bigmodel_async", ignoreCase = true)
+        val nonstreamFlag = if (isAsyncEndpoint) enableNonstream else null
+        val endWindowSize = if (isAsyncEndpoint) 550 else null
+        val forceToSpeechTime = if (isAsyncEndpoint) 1000 else null
+        val vadSegmentDuration = if (isAsyncEndpoint) 5000 else null
         val payload = VolcFullClientRequest(
             user = VolcUser(uid = uid),
             audio = VolcAudioConfig(
@@ -131,6 +134,9 @@ object VolcRequestFactory {
                 enable_ddc = true,
                 show_utterances = true,
                 enable_nonstream = nonstreamFlag,
+                end_window_size = endWindowSize,
+                force_to_speech_time = forceToSpeechTime,
+                vad_segment_duration = vadSegmentDuration,
                 corpus = corpus
             )
         )

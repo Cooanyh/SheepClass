@@ -1,5 +1,6 @@
 package com.sheepclass.app.llm
 
+import com.sheepclass.app.data.CostPricingCalculator
 import com.sheepclass.app.data.prefs.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,7 +24,8 @@ private val llmJson = Json {
 data class ChatCompletionRequest(
     val model: String,
     val messages: List<ChatMessage>,
-    val temperature: Double = 0.1
+    val temperature: Double = 0.0,
+    val max_tokens: Int = 512
 )
 
 @Serializable
@@ -33,8 +35,16 @@ data class ChatMessage(
 )
 
 @Serializable
+data class ChatUsage(
+    val prompt_tokens: Long = 0L,
+    val completion_tokens: Long = 0L,
+    val total_tokens: Long = 0L
+)
+
+@Serializable
 data class ChatCompletionResponse(
-    val choices: List<ChatChoice> = emptyList()
+    val choices: List<ChatChoice> = emptyList(),
+    val usage: ChatUsage? = null
 )
 
 @Serializable
@@ -43,7 +53,8 @@ data class ChatChoice(
 )
 
 class TranscriptRefiner(
-    private val okHttpClient: OkHttpClient
+    private val okHttpClient: OkHttpClient,
+    private val onUsageRecorded: (settings: AppSettings, inputTokens: Long, outputTokens: Long) -> Unit = { _, _, _ -> }
 ) {
     suspend fun refineBatch(
         settings: AppSettings,
@@ -51,11 +62,12 @@ class TranscriptRefiner(
         previousFinalText: String?,
         sentencesToRefine: List<String>
     ): List<String>? = withContext(Dispatchers.IO) {
-        if (sentencesToRefine.isEmpty() || !settings.hasValidLlmCredentials()) {
+        val effectiveSettings = settings.effectiveRefineLlmSettings()
+        if (sentencesToRefine.isEmpty() || !settings.hasValidRefineLlmCredentials()) {
             return@withContext null
         }
 
-        val url = buildChatCompletionsUrl(settings.llmBaseUrl)
+        val url = buildChatCompletionsUrl(effectiveSettings.llmBaseUrl)
         val contextSummary = outlineAndHotwords.trim().take(MAX_CONTEXT_CHARS)
         val userPrompt = buildUserPrompt(
             contextSummary = contextSummary,
@@ -64,19 +76,20 @@ class TranscriptRefiner(
         )
 
         val requestPayload = ChatCompletionRequest(
-            model = settings.llmModel.trim(),
+            model = effectiveSettings.llmModel.trim(),
             messages = listOf(
                 ChatMessage(role = "system", content = RESTRAINED_SYSTEM_PROMPT),
                 ChatMessage(role = "user", content = userPrompt)
             ),
-            temperature = 0.1
+            temperature = 0.0,
+            max_tokens = 512
         )
 
         val bodyJson = llmJson.encodeToString(requestPayload)
         val request = runCatching {
             Request.Builder()
                 .url(url)
-                .header("Authorization", "Bearer ${settings.llmApiKey.trim()}")
+                .header("Authorization", "Bearer ${effectiveSettings.llmApiKey.trim()}")
                 .header("Content-Type", "application/json")
                 .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
@@ -95,6 +108,12 @@ class TranscriptRefiner(
 
         val content = parsedResponse.choices.firstOrNull()?.message?.content?.trim()
             ?: return@withContext null
+
+        val inputTokens = parsedResponse.usage?.prompt_tokens?.takeIf { it > 0L }
+            ?: CostPricingCalculator.estimateTokensFromText(RESTRAINED_SYSTEM_PROMPT + userPrompt)
+        val outputTokens = parsedResponse.usage?.completion_tokens?.takeIf { it > 0L }
+            ?: CostPricingCalculator.estimateTokensFromText(content)
+        onUsageRecorded(effectiveSettings, inputTokens, outputTokens)
 
         parseRefinedJsonArray(content, sentencesToRefine)
     }
@@ -166,8 +185,14 @@ class TranscriptRefiner(
 
     companion object {
         const val MAX_CONTEXT_CHARS = 500
-        const val BATCH_SIZE = 3
+        const val BATCH_SIZE = 6
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val NON_CONTENT_REGEX = Regex("[\\s\\p{Punct}，。！？、；：“”‘’（）【】《》…—]+")
+
+        fun isTrivialFiller(text: String): Boolean {
+            val stripped = NON_CONTENT_REGEX.replace(text, "")
+            return stripped.length <= 4
+        }
 
         const val RESTRAINED_SYSTEM_PROMPT =
             "你是严谨的课堂语音识别（ASR）文本校对器。你的唯一职责是修正语音转写产生的同音错别字、专业术语误差和明显标点错误。\n" +

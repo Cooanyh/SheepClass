@@ -55,6 +55,7 @@ class TranscriptRefinerTest {
         val baseUrl = server.url("/api/v3").toString()
         val settings = AppSettings(
             llmEnabled = true,
+            refineLlmSeparate = false,
             llmBaseUrl = baseUrl,
             llmApiKey = "ark-key-xyz",
             llmModel = "glm-4-7"
@@ -103,6 +104,7 @@ class TranscriptRefinerTest {
 
         val settings = AppSettings(
             llmEnabled = true,
+            refineLlmSeparate = false,
             llmBaseUrl = server.url("/api/v3").toString(),
             llmApiKey = "ark-key-xyz",
             llmModel = "glm-4-7"
@@ -114,5 +116,39 @@ class TranscriptRefinerTest {
 
         val r2 = refiner.refineBatch(settings, "", null, listOf("句1", "句2", "句3"))
         assertNull(r2)
+    }
+
+    @Test
+    fun separateRefineLlmUsesDedicatedCredentialsAndSkipsTrivialFillers() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"choices":[{"message":{"role":"assistant","content":"[\"线性代数特征值。\",\"求矩阵的秩。\"]"}}]}""")
+        )
+        val settings = AppSettings(
+            llmEnabled = true,
+            llmBaseUrl = "https://unused-assistant.example.com/v1",
+            llmApiKey = "assistant-key",
+            llmModel = "expensive-model",
+            refineLlmSeparate = true,
+            refineLlmBaseUrl = server.url("/v1").toString(),
+            refineLlmApiKey = "cheap-refine-key",
+            refineLlmModel = "Qwen/Qwen2.5-7B-Instruct"
+        )
+        val refiner = TranscriptRefiner(okHttpClient)
+        val refined = refiner.refineBatch(
+            settings = settings,
+            outlineAndHotwords = "特征值、矩阵的秩",
+            previousFinalText = null,
+            sentencesToRefine = listOf("线性代数特真值。", "求矩阵的至。")
+        )
+        val recorded = server.takeRequest()
+        assertEquals("Bearer cheap-refine-key", recorded.getHeader("Authorization"))
+        assertTrue(recorded.body.readUtf8().contains("Qwen/Qwen2.5-7B-Instruct"))
+        assertEquals(listOf("线性代数特征值。", "求矩阵的秩。"), refined)
+
+        assertTrue(TranscriptRefiner.isTrivialFiller("嗯。"))
+        assertTrue(TranscriptRefiner.isTrivialFiller("好的，对！"))
+        assertFalse(TranscriptRefiner.isTrivialFiller("今天我们讲特征值。"))
     }
 }

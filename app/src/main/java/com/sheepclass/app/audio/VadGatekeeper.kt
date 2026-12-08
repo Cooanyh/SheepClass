@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.Closeable
+import kotlin.math.sqrt
 
 interface SpeechDetector : Closeable {
     fun isSpeech(frame: ShortArray): Boolean
@@ -35,8 +36,8 @@ class SileroSpeechDetector(context: Context) : SpeechDetector {
     }
 
     companion object {
-        const val SILENCE_DURATION_MS = 1200
-        const val SPEECH_DURATION_MS = 150
+        const val SILENCE_DURATION_MS = 450
+        const val SPEECH_DURATION_MS = 32
     }
 }
 
@@ -53,11 +54,13 @@ data class VadGateResult(
  */
 class VadGatekeeper(
     private val detector: SpeechDetector,
-    private val preRollFrames: Int = DEFAULT_PRE_ROLL_FRAMES
+    private val preRollFrames: Int = DEFAULT_PRE_ROLL_FRAMES,
+    private val energyFallbackRms: Double = DEFAULT_ENERGY_FALLBACK_RMS
 ) : Closeable {
 
     private val ringBuffer = ArrayDeque<ShortArray>(preRollFrames)
     private var inSpeech = false
+    private var energyHangoverRemaining = 0
 
     @Volatile
     var vadEnabled: Boolean = true
@@ -82,7 +85,15 @@ class VadGatekeeper(
             )
         }
 
-        val speechDetected = detector.isSpeech(frameCopy)
+        val frameRms = computeRms(frameCopy)
+        val sileroSpeech = detector.isSpeech(frameCopy)
+        val energySpeech = energyFallbackRms > 0.0 && frameRms >= energyFallbackRms
+        if (energySpeech) {
+            energyHangoverRemaining = DEFAULT_HANGOVER_FRAMES
+        } else if (energyHangoverRemaining > 0) {
+            energyHangoverRemaining--
+        }
+        val speechDetected = sileroSpeech || energySpeech || (energyHangoverRemaining > 0)
 
         return when {
             !inSpeech && speechDetected -> {
@@ -139,6 +150,7 @@ class VadGatekeeper(
     fun reset() {
         ringBuffer.clear()
         inSpeech = false
+        energyHangoverRemaining = 0
         _isSpeechActive.value = false
     }
 
@@ -155,7 +167,19 @@ class VadGatekeeper(
         ringBuffer.addLast(frame)
     }
 
+    private fun computeRms(frame: ShortArray): Double {
+        if (frame.isEmpty()) return 0.0
+        var sum = 0.0
+        for (sample in frame) {
+            val d = sample.toDouble()
+            sum += d * d
+        }
+        return sqrt(sum / frame.size)
+    }
+
     companion object {
         const val DEFAULT_PRE_ROLL_FRAMES = 10 // 10 * 32ms = 320ms
+        const val DEFAULT_ENERGY_FALLBACK_RMS = 180.0
+        const val DEFAULT_HANGOVER_FRAMES = 10 // 10 * 32ms = 320ms
     }
 }

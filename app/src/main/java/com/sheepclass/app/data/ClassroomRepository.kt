@@ -2,7 +2,10 @@ package com.sheepclass.app.data
 
 import com.sheepclass.app.data.db.ClassroomDao
 import com.sheepclass.app.data.db.ClassroomSessionEntity
+import com.sheepclass.app.data.db.SegmentTag
+import com.sheepclass.app.data.db.SessionChatMessageEntity
 import com.sheepclass.app.data.db.SessionSummaryRow
+import com.sheepclass.app.data.db.TeacherQuestionEntity
 import com.sheepclass.app.data.db.TranscriptSegmentEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -109,6 +112,40 @@ class ClassroomRepository(
         )
     }
 
+    suspend fun upsertFinalSegment(
+        sessionId: Long,
+        utteranceKey: String,
+        rawText: String,
+        startTimeMs: Long,
+        endTimeMs: Long,
+        initialTag: String = SegmentTag.NONE
+    ): TranscriptSegmentEntity = withContext(Dispatchers.IO) {
+        val cleanText = rawText.trim()
+        val existing = dao.getSegmentByUtteranceKey(sessionId, utteranceKey)
+        if (existing != null) {
+            dao.updateSegmentRawText(existing.id, cleanText, endTimeMs)
+            return@withContext existing.copy(
+                rawText = cleanText,
+                endTimeMs = endTimeMs,
+                refinedText = null,
+                isRefined = false
+            )
+        }
+        val nextIndex = (dao.getMaxSequenceIndex(sessionId) ?: -1) + 1
+        val segment = TranscriptSegmentEntity(
+            sessionId = sessionId,
+            sequenceIndex = nextIndex,
+            utteranceKey = utteranceKey,
+            rawText = cleanText,
+            tag = initialTag,
+            startTimeMs = startTimeMs,
+            endTimeMs = endTimeMs,
+            createdAt = System.currentTimeMillis()
+        )
+        val id = dao.insertSegment(segment)
+        segment.copy(id = id)
+    }
+
     suspend fun appendFinalSegment(
         sessionId: Long,
         utteranceKey: String,
@@ -141,8 +178,111 @@ class ClassroomRepository(
         dao.updateStarred(segmentId, !currentStarred)
     }
 
+    suspend fun updateSegmentTag(segmentId: Long, tag: String) = withContext(Dispatchers.IO) {
+        dao.updateSegmentTag(segmentId, tag)
+    }
+
     suspend fun deleteSession(sessionId: Long) = withContext(Dispatchers.IO) {
         dao.deleteSessionById(sessionId)
+    }
+
+    suspend fun saveSessionAiArtifacts(
+        sessionId: Long,
+        polishedFullText: String,
+        classReportMarkdown: String,
+        mindMapJson: String
+    ) = withContext(Dispatchers.IO) {
+        dao.updateSessionAiArtifacts(
+            sessionId = sessionId,
+            polishedFullText = polishedFullText,
+            classReportMarkdown = classReportMarkdown,
+            mindMapJson = mindMapJson,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun saveSessionFlashcards(
+        sessionId: Long,
+        flashcardsJson: String
+    ) = withContext(Dispatchers.IO) {
+        dao.updateSessionFlashcards(
+            sessionId = sessionId,
+            flashcardsJson = flashcardsJson,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    fun observeAllUsageCostRecords(): Flow<List<com.sheepclass.app.data.db.UsageCostRecordEntity>> =
+        dao.observeAllUsageCostRecords().flowOn(Dispatchers.IO)
+
+    suspend fun insertUsageCostRecord(record: com.sheepclass.app.data.db.UsageCostRecordEntity): Long =
+        withContext(Dispatchers.IO) {
+            dao.insertUsageCostRecord(record)
+        }
+
+    suspend fun clearAllUsageCostRecords() = withContext(Dispatchers.IO) {
+        dao.clearAllUsageCostRecords()
+    }
+
+    fun observeTeacherQuestions(sessionId: Long): Flow<List<TeacherQuestionEntity>> =
+        dao.observeTeacherQuestions(sessionId).flowOn(Dispatchers.IO)
+
+    suspend fun getTeacherQuestionsOnce(sessionId: Long): List<TeacherQuestionEntity> =
+        withContext(Dispatchers.IO) {
+            dao.getTeacherQuestionsOnce(sessionId)
+        }
+
+    suspend fun addTeacherQuestion(
+        sessionId: Long,
+        utteranceKey: String,
+        questionText: String,
+        shortAnswer: String,
+        detailedAnswer: String,
+        timestampMs: Long
+    ): TeacherQuestionEntity = withContext(Dispatchers.IO) {
+        val entity = TeacherQuestionEntity(
+            sessionId = sessionId,
+            utteranceKey = utteranceKey,
+            questionText = questionText,
+            shortAnswer = shortAnswer,
+            detailedAnswer = detailedAnswer,
+            timestampMs = timestampMs,
+            isDismissed = false,
+            createdAt = System.currentTimeMillis()
+        )
+        val id = dao.insertTeacherQuestion(entity)
+        entity.copy(id = id)
+    }
+
+    suspend fun dismissTeacherQuestion(questionId: Long) = withContext(Dispatchers.IO) {
+        dao.dismissTeacherQuestion(questionId)
+    }
+
+    fun observeChatMessages(sessionId: Long): Flow<List<SessionChatMessageEntity>> =
+        dao.observeChatMessages(sessionId).flowOn(Dispatchers.IO)
+
+    suspend fun getChatMessagesOnce(sessionId: Long): List<SessionChatMessageEntity> =
+        withContext(Dispatchers.IO) {
+            dao.getChatMessagesOnce(sessionId)
+        }
+
+    suspend fun addChatMessage(
+        sessionId: Long,
+        role: String,
+        content: String
+    ): SessionChatMessageEntity = withContext(Dispatchers.IO) {
+        val entity = SessionChatMessageEntity(
+            sessionId = sessionId,
+            role = role,
+            content = content,
+            createdAt = System.currentTimeMillis()
+        )
+        val id = dao.insertChatMessage(entity)
+        entity.copy(id = id)
+    }
+
+    suspend fun clearChatMessages(sessionId: Long) = withContext(Dispatchers.IO) {
+        dao.clearChatMessages(sessionId)
     }
 
     fun exportSessionToMarkdown(
@@ -168,6 +308,18 @@ class ClassroomRepository(
                 appendLine()
                 appendLine(session.outlineText.trim())
             }
+            if (session.classReportMarkdown.isNotBlank()) {
+                appendLine()
+                appendLine("## 课堂汇报总结")
+                appendLine()
+                appendLine(session.classReportMarkdown.trim())
+            }
+            if (session.polishedFullText.isNotBlank()) {
+                appendLine()
+                appendLine("## 整理全文讲义")
+                appendLine()
+                appendLine(session.polishedFullText.trim())
+            }
             if (starredSegments.isNotEmpty()) {
                 appendLine()
                 appendLine("## 重点摘录 (${starredSegments.size})")
@@ -186,8 +338,9 @@ class ClassroomRepository(
                 segments.forEach { seg ->
                     val ts = formatTimestampOffset(seg.startTimeMs)
                     val starMark = if (seg.isStarred) " ⭐" else ""
+                    val tagBadge = SegmentTag.exportBadge(seg.tag).let { if (it.isNotEmpty()) " $it" else "" }
                     val refineMark = if (seg.isRefined) " *(已精修)*" else ""
-                    appendLine("**[$ts]**$starMark$refineMark ${seg.displayText}")
+                    appendLine("**[$ts]**$starMark$tagBadge$refineMark ${seg.displayText}")
                     appendLine()
                 }
             }

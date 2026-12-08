@@ -396,10 +396,12 @@ class VolcAsrClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val httpCode = response?.code
+                val logId = response?.header("X-Tt-Logid")?.takeIf { it.isNotBlank() }
                 val isAuthFailure = httpCode == 401 || httpCode == 403
                 val detail = buildString {
                     append(t.message ?: "网络连接失败")
                     if (httpCode != null) append(" (HTTP $httpCode)")
+                    if (logId != null) append(" [logid=$logId]")
                 }
                 handleSocketTerminated(webSocket, detail, isAuthFailure = isAuthFailure)
             }
@@ -456,16 +458,17 @@ class VolcAsrClient(
         reconnectJob = ioScope.launch {
             _connectionState.value = AsrConnectionState.RECONNECTING
             val backoffMs = when (reconnectAttempt) {
-                0 -> 1000L
-                1 -> 2000L
-                2 -> 4000L
-                else -> 5000L
+                0 -> 300L
+                1 -> 1000L
+                2 -> 2500L
+                else -> 4000L
             }
             reconnectAttempt++
+            val backoffLabel = if (backoffMs < 1000L) "${backoffMs}ms" else "${backoffMs / 1000}s"
             _events.emit(
                 AsrClientEvent.ErrorOccurred(
                     code = 0,
-                    message = "ASR 连接中断，${backoffMs / 1000}s 后自动重连：$reason",
+                    message = "ASR 连接中断，$backoffLabel 后自动重连：$reason",
                     fatal = false
                 )
             )

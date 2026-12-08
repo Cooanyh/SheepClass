@@ -127,4 +127,49 @@ class FarFieldDspProcessorTest {
             assertTrue("Soft limiter must cap peaks cleanly below 32767 (got $sample)", abs(sample.toInt()) <= 32_100)
         }
     }
+
+    @Test
+    fun veryQuietSpeechRampsUpQuicklyAbove12xAndUpdatesMetricsFlow() {
+        val dsp = FarFieldDspProcessor(
+            DspConfig(maxGain = 20.0f, noiseGateRms = 15.0f, targetRms = 3500.0f)
+        )
+
+        var gainAfter3Frames = 1.0f
+        for (i in 0 until 15) {
+            dsp.processFrame(generateSineFrame(freqHz = 750.0, amplitude = 60.0, frameIndex = i))
+            if (i == 2) {
+                gainAfter3Frames = dsp.metricsFlow.value.currentGain
+            }
+        }
+
+        val metrics = dsp.metricsFlow.value
+        assertTrue("Expected rapid gain ramp within 3 frames (> 10x), got $gainAfter3Frames", gainAfter3Frames > 10.0f)
+        assertTrue("Expected steady-state gain > 14x up to 20x, got ${metrics.currentGain}", metrics.currentGain > 14.0f && metrics.currentGain <= 20.0f)
+        assertTrue("Expected inputRms > 30, got ${metrics.inputRms}", metrics.inputRms > 30.0f)
+        assertTrue("Expected outputRms > 500, got ${metrics.outputRms}", metrics.outputRms > 500.0f)
+    }
+
+    @Test
+    fun speechClarityBoostEmphasizesHighFrequencyConsonantsOverLowMids() {
+        val lowMidDsp = FarFieldDspProcessor(
+            DspConfig(maxGain = 1.0f, noiseGateRms = 10f, targetRms = 3500f, speechClarityBoost = true)
+        )
+        val highConsonantDsp = FarFieldDspProcessor(
+            DspConfig(maxGain = 1.0f, noiseGateRms = 10f, targetRms = 3500f, speechClarityBoost = true)
+        )
+
+        var lowOut = ShortArray(0)
+        var highOut = ShortArray(0)
+        for (i in 0 until 20) {
+            lowOut = lowMidDsp.processFrame(generateSineFrame(freqHz = 500.0, amplitude = 2000.0, frameIndex = i))
+            highOut = highConsonantDsp.processFrame(generateSineFrame(freqHz = 4000.0, amplitude = 2000.0, frameIndex = i))
+        }
+
+        val lowRms = computeRms(lowOut)
+        val highRms = computeRms(highOut)
+        assertTrue(
+            "Expected 4000Hz consonant band ($highRms) to be boosted relative to 500Hz ($lowRms)",
+            highRms > lowRms * 1.25
+        )
+    }
 }

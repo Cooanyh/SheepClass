@@ -50,9 +50,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sheepclass.app.data.ClassroomRepository
 import com.sheepclass.app.data.db.SessionSummaryRow
+import com.sheepclass.app.ui.components.PulsingStatusDot
+import com.sheepclass.app.ui.components.SheepEmptyHero
+import com.sheepclass.app.ui.components.SheepSurfaceCard
+import com.sheepclass.app.ui.components.SheepTopHeader
+import com.sheepclass.app.ui.theme.StatusConnected
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -64,8 +70,10 @@ fun HistoryScreen(
     viewModel: HistoryViewModel,
     activeRecordingSessionId: Long,
     isCurrentlyRecording: Boolean,
+    showBackButton: Boolean = false,
+    bottomContentPadding: Dp = 90.dp,
     onOpenSessionDetail: (Long) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -93,15 +101,24 @@ fun HistoryScreen(
     }
 
     Scaffold(
+        modifier = Modifier.padding(bottom = if (showBackButton) 0.dp else bottomContentPadding),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("历史课堂记录") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+            if (showBackButton) {
+                TopAppBar(
+                    title = { Text("历史课堂记录") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        }
                     }
-                }
-            )
+                )
+            } else {
+                SheepTopHeader(
+                    title = "课堂笔记",
+                    subtitle = "共 ${sessions.size} 节课堂记录"
+                )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -112,7 +129,7 @@ fun HistoryScreen(
             OutlinedTextField(
                 value = query,
                 onValueChange = viewModel::updateSearchQuery,
-                placeholder = { Text("全文搜索课程名、大纲或字幕内容…") },
+                placeholder = { Text("搜索课程名、大纲或字幕内容…") },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
@@ -121,31 +138,35 @@ fun HistoryScreen(
                         }
                     }
                 },
+                shape = RoundedCornerShape(16.dp),
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
             )
 
             if (sessions.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(32.dp),
+                        .padding(24.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = if (query.isBlank()) "暂无课堂记录" else "未找到包含“$query”的课堂",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    SheepEmptyHero(
+                        title = if (query.isBlank()) "还没有课堂笔记" else "未找到相关课堂",
+                        subtitle = if (query.isBlank()) {
+                            "回到「课堂」开始一次录音，结束后会自动为你整理全文、汇报与思维导图。"
+                        } else {
+                            "没有找到包含“$query”的课堂记录，试试换个关键词。"
+                        }
                     )
                 }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(items = sessions, key = { it.id }) { item ->
                         val isActiveSession = isCurrentlyRecording && item.id == activeRecordingSessionId
@@ -153,6 +174,7 @@ fun HistoryScreen(
                             item = item,
                             isActiveRecording = isActiveSession,
                             onClick = { onOpenSessionDetail(item.id) },
+                            modifier = Modifier.animateItem(),
                             onExportMarkdown = {
                                 scope.launch {
                                     val pair = viewModel.buildMarkdownForSession(item.id)
@@ -220,110 +242,106 @@ private fun SessionHistoryCard(
     onClick: () -> Unit,
     onExportMarkdown: () -> Unit,
     onShareMarkdown: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    SheepSurfaceCard(
+        modifier = modifier,
+        onClick = onClick
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (isActiveRecording) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (isActiveRecording) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    PulsingStatusDot(color = StatusConnected, active = true, size = 6.dp)
                     Text(
                         text = "录制中",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
+                        color = StatusConnected
                     )
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = dateFmt.format(Date(item.createdAt)),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "时长 ${ClassroomRepository.formatDurationReadable(item.durationMs)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "${item.segmentCount} 句",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (item.starredCount > 0) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Star,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text(
-                            text = "${item.starredCount}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.tertiary
-                        )
-                    }
-                }
-            }
-
-            if (!item.previewText.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = item.previewText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                IconButton(onClick = onExportMarkdown, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.Download, contentDescription = "导出 Markdown", modifier = Modifier.size(19.dp))
-                }
-                IconButton(onClick = onShareMarkdown, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.Share, contentDescription = "分享 Markdown", modifier = Modifier.size(19.dp))
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = dateFmt.format(Date(item.createdAt)),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "时长 ${ClassroomRepository.formatDurationReadable(item.durationMs)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "${item.segmentCount} 句",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (item.starredCount > 0) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        Icons.Rounded.Delete,
-                        contentDescription = "删除",
-                        modifier = Modifier.size(19.dp),
-                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text(
+                        text = "${item.starredCount}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.tertiary
                     )
                 }
+            }
+        }
+
+        if (!item.previewText.isNullOrBlank()) {
+            Text(
+                text = item.previewText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            IconButton(onClick = onExportMarkdown, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Download, contentDescription = "导出 Markdown", modifier = Modifier.size(19.dp))
+            }
+            IconButton(onClick = onShareMarkdown, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Share, contentDescription = "分享 Markdown", modifier = Modifier.size(19.dp))
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Rounded.Delete,
+                    contentDescription = "删除",
+                    modifier = Modifier.size(19.dp),
+                    tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
+                )
             }
         }
     }

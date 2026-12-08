@@ -8,8 +8,10 @@ import androidx.lifecycle.viewModelScope
 import com.sheepclass.app.AppContainer
 import com.sheepclass.app.ClassroomSessionController
 import com.sheepclass.app.SessionRuntimeState
+import com.sheepclass.app.audio.DspMetrics
 import com.sheepclass.app.data.ClassroomRepository
 import com.sheepclass.app.data.db.ClassroomSessionEntity
+import com.sheepclass.app.data.db.TeacherQuestionEntity
 import com.sheepclass.app.data.db.TranscriptSegmentEntity
 import com.sheepclass.app.data.prefs.AppSettings
 import com.sheepclass.app.data.prefs.SettingsRepository
@@ -31,9 +33,11 @@ import kotlinx.coroutines.withContext
 data class ClassroomUiState(
     val runtime: SessionRuntimeState = SessionRuntimeState(),
     val audioLevel: Float = 0f,
+    val dspMetrics: DspMetrics = DspMetrics(),
     val session: ClassroomSessionEntity? = null,
     val hotwords: List<String> = emptyList(),
     val segments: List<TranscriptSegmentEntity> = emptyList(),
+    val teacherQuestions: List<TeacherQuestionEntity> = emptyList(),
     val settings: AppSettings = AppSettings(),
     val importedNotice: String? = null
 )
@@ -59,29 +63,40 @@ class ClassroomViewModel(
         if (id > 0L) classroomRepository.observeSegments(id) else flowOf(emptyList())
     }
 
+    private val questionsFlow = sessionIdFlow.flatMapLatest { id ->
+        if (id > 0L) classroomRepository.observeTeacherQuestions(id) else flowOf(emptyList())
+    }
+
     val uiState: StateFlow<ClassroomUiState> = combine(
         controller.runtimeState,
         controller.audioLevelFlow,
+        controller.dspMetricsFlow,
         currentSessionFlow,
         segmentsFlow,
+        questionsFlow,
         settingsRepository.settingsFlow,
         importedNoticeFlow
     ) { args ->
         val runtime = args[0] as SessionRuntimeState
         val level = args[1] as Float
-        val session = args[2] as ClassroomSessionEntity?
+        val dspMetrics = args[2] as DspMetrics
+        val session = args[3] as ClassroomSessionEntity?
         @Suppress("UNCHECKED_CAST")
-        val segments = args[3] as List<TranscriptSegmentEntity>
-        val settings = args[4] as AppSettings
-        val notice = args[5] as String?
+        val segments = args[4] as List<TranscriptSegmentEntity>
+        @Suppress("UNCHECKED_CAST")
+        val questions = args[5] as List<TeacherQuestionEntity>
+        val settings = args[6] as AppSettings
+        val notice = args[7] as String?
 
         val hotwords = session?.let { classroomRepository.decodeHotwords(it.hotwordsJson) } ?: emptyList()
         ClassroomUiState(
             runtime = runtime,
             audioLevel = level,
+            dspMetrics = dspMetrics,
             session = session,
             hotwords = hotwords,
             segments = segments,
+            teacherQuestions = questions,
             settings = settings,
             importedNotice = notice
         )
@@ -121,6 +136,15 @@ class ClassroomViewModel(
         }
     }
 
+    fun resumeHistoricalSession(sessionId: Long, onReady: () -> Unit) {
+        viewModelScope.launch {
+            val ok = controller.resumeHistoricalSession(sessionId)
+            if (ok) {
+                onReady()
+            }
+        }
+    }
+
     fun renameSession(title: String) {
         viewModelScope.launch {
             controller.updateCurrentSessionTitle(title)
@@ -145,6 +169,30 @@ class ClassroomViewModel(
 
     fun clearError() {
         controller.clearError()
+    }
+
+    fun dismissActiveQuestion() {
+        controller.dismissActiveQuestion()
+    }
+
+    fun clearPostClassReadyNotice() {
+        controller.clearPostClassReadyNotice()
+    }
+
+    fun requestRecentCatchup() {
+        controller.requestRecentCatchup()
+    }
+
+    fun dismissCatchup() {
+        controller.dismissCatchup()
+    }
+
+    fun applyQuickTag(tag: String) {
+        controller.applyQuickTag(tag)
+    }
+
+    fun updateSegmentTag(segmentId: Long, tag: String) {
+        controller.updateSegmentTag(segmentId, tag)
     }
 
     fun clearNotice() {

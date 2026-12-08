@@ -38,6 +38,7 @@ class AudioCaptureEngine {
 
     @SuppressLint("MissingPermission")
     fun start(
+        enableHardwareNs: Boolean = false,
         onFrame: (ShortArray) -> Unit,
         onEffectsReady: (AudioEffectStatus) -> Unit = {},
         onError: (Throwable) -> Unit
@@ -79,7 +80,7 @@ class AudioCaptureEngine {
         }
 
         audioRecord = record
-        val effectStatus = attachHardwareEffects(record.audioSessionId)
+        val effectStatus = attachHardwareEffects(record.audioSessionId, enableHardwareNs)
         onEffectsReady(effectStatus)
 
         val thread = Thread({
@@ -145,7 +146,10 @@ class AudioCaptureEngine {
         releaseInternal()
     }
 
-    private fun attachHardwareEffects(audioSessionId: Int): AudioEffectStatus {
+    private fun attachHardwareEffects(
+        audioSessionId: Int,
+        enableHardwareNs: Boolean
+    ): AudioEffectStatus {
         var nsAvailable = false
         var nsEnabled = false
         var agcAvailable = false
@@ -153,7 +157,7 @@ class AudioCaptureEngine {
 
         runCatching {
             nsAvailable = NoiseSuppressor.isAvailable()
-            if (nsAvailable) {
+            if (nsAvailable && enableHardwareNs) {
                 val ns = NoiseSuppressor.create(audioSessionId)
                 if (ns != null) {
                     ns.enabled = true

@@ -9,9 +9,18 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,6 +49,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -47,6 +57,24 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import com.sheepclass.app.data.db.SegmentTag
+import com.sheepclass.app.ui.components.PulsingStatusDot
+import com.sheepclass.app.ui.components.SheepEmptyHero
+import com.sheepclass.app.ui.components.SheepIconPill
+import com.sheepclass.app.ui.components.SheepMascot
+import com.sheepclass.app.ui.components.SheepModelBadgePill
+import com.sheepclass.app.ui.components.SheepTagBadge
+import com.sheepclass.app.ui.components.SheepTopHeader
+import com.sheepclass.app.ui.components.bouncyClick
+import com.sheepclass.app.ui.components.resolveClassroomMascotState
+import com.sheepclass.app.ui.theme.TagConfusedColor
+import com.sheepclass.app.ui.theme.TagExamColor
+import com.sheepclass.app.ui.theme.TagHomeworkColor
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -78,14 +106,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.sheepclass.app.RecordingState
 import com.sheepclass.app.asr.AsrConnectionState
@@ -111,9 +143,16 @@ fun ClassroomScreen(
     onExtractHotwords: (String) -> List<String>,
     onReadOutlineUri: suspend (android.content.ContentResolver, android.net.Uri) -> String?,
     onToggleStar: (TranscriptSegmentEntity) -> Unit,
+    onUpdateSegmentTag: (Long, String) -> Unit,
+    onRequestCatchup: () -> Unit,
+    onDismissCatchup: () -> Unit,
+    onApplyQuickTag: (String) -> Unit,
     onClearError: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onOpenSettings: () -> Unit
+    onDismissQuestion: () -> Unit,
+    onOpenSessionDetail: (Long) -> Unit,
+    onOpenQaTab: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenModelSwitcher: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -123,6 +162,21 @@ fun ClassroomScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var selectedSegment by remember { mutableStateOf<TranscriptSegmentEntity?>(null) }
     var autoScrollEnabled by remember { mutableStateOf(true) }
+    var isControlCollapsed by rememberSaveable { mutableStateOf(false) }
+    val mascotState = remember(uiState.runtime, uiState.segments.isNotEmpty()) {
+        resolveClassroomMascotState(
+            runtime = uiState.runtime,
+            hasSegments = uiState.segments.isNotEmpty()
+        )
+    }
+
+    val hasTopOverlayBanner = uiState.runtime.activeTeacherQuestion != null ||
+        uiState.runtime.catchupPoints.isNotEmpty()
+    LaunchedEffect(hasTopOverlayBanner, uiState.runtime.isRecording) {
+        if (hasTopOverlayBanner && uiState.runtime.isRecording) {
+            isControlCollapsed = true
+        }
+    }
 
     val isAtBottom by remember {
         derivedStateOf {
@@ -142,9 +196,14 @@ fun ClassroomScreen(
     }
 
     val totalScrollItems = uiState.segments.size + if (uiState.runtime.draftText.isNotBlank()) 1 else 0
-    LaunchedEffect(totalScrollItems, uiState.runtime.draftText) {
+    LaunchedEffect(uiState.segments.size) {
         if (autoScrollEnabled && totalScrollItems > 0) {
             listState.animateScrollToItem(totalScrollItems - 1)
+        }
+    }
+    LaunchedEffect(uiState.runtime.draftText) {
+        if (autoScrollEnabled && totalScrollItems > 0 && uiState.runtime.draftText.isNotBlank()) {
+            listState.scrollToItem(totalScrollItems - 1)
         }
     }
 
@@ -179,94 +238,228 @@ fun ClassroomScreen(
     }
 
     Scaffold(
+        modifier = Modifier.padding(bottom = 94.dp),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                title = {
-                    Column(
-                        modifier = Modifier.clickable { showRenameDialog = true }
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = uiState.runtime.sessionTitle.ifBlank { "绵羊课堂" },
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "修改课程标题",
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        ConnectionStatusRow(
-                            state = uiState.runtime.connectionState,
-                            refiningCount = uiState.runtime.refiningCount
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showHotwordSheet = true }) {
-                        if (uiState.hotwords.isNotEmpty()) {
-                            BadgedBox(
-                                badge = {
-                                    Badge { Text("${uiState.hotwords.size}") }
-                                }
-                            ) {
-                                Icon(Icons.Rounded.Tune, contentDescription = "大纲与热词")
-                            }
-                        } else {
-                            Icon(Icons.Rounded.Tune, contentDescription = "大纲与热词")
-                        }
-                    }
-                    IconButton(onClick = onOpenHistory) {
-                        Icon(Icons.Rounded.History, contentDescription = "历史课堂")
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "设置")
-                    }
-                }
-            )
+            val (statusColor, statusLabel) = when (uiState.runtime.connectionState) {
+                AsrConnectionState.CONNECTED -> StatusConnected to "火山语音已连接"
+                AsrConnectionState.CONNECTING -> StatusConnecting to "正在连接语音服务…"
+                AsrConnectionState.RECONNECTING -> StatusConnecting to "断线自动重连中（音频已缓存）"
+                AsrConnectionState.ERROR -> StatusError to "连接异常"
+                AsrConnectionState.DISCONNECTED -> StatusDisconnected to "未连接"
+            }
+            val fullSubtitle = if (uiState.runtime.refiningCount > 0) {
+                "$statusLabel · AI 校对中"
+            } else {
+                statusLabel
+            }
+            SheepTopHeader(
+                title = uiState.runtime.sessionTitle.ifBlank { "绵羊课堂" },
+                subtitle = fullSubtitle,
+                statusDotColor = statusColor,
+                onTitleClick = { showRenameDialog = true }
+            ) {
+                SheepModelBadgePill(
+                    label = uiState.settings.activeLlmBadgeLabel(),
+                    configured = uiState.settings.hasValidLlmCredentials(),
+                    onClick = onOpenModelSwitcher
+                )
+                SheepIconPill(
+                    icon = Icons.Rounded.Tune,
+                    contentDescription = "大纲与热词",
+                    badgeCount = uiState.hotwords.size,
+                    onClick = { showHotwordSheet = true }
+                )
+            }
         },
         bottomBar = {
-            Surface(
-                tonalElevation = 3.dp,
-                shadowElevation = 6.dp,
-                color = MaterialTheme.colorScheme.surface
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    AudioLevelWaveformBar(
-                        audioLevel = uiState.audioLevel,
-                        isRecording = uiState.runtime.isRecording,
-                        isPaused = uiState.runtime.isPaused,
-                        isSpeechActive = uiState.runtime.isSpeechActive,
-                        elapsedMs = uiState.runtime.elapsedMs,
-                        vadEnabled = uiState.settings.vadEnabled,
-                        audioEffectStatus = uiState.runtime.audioEffectStatus
-                    )
+            val isIdleEmpty = uiState.runtime.isIdle &&
+                uiState.segments.isEmpty() &&
+                !uiState.runtime.isSessionEnded
 
-                    RecordingControlBar(
-                        recordingState = uiState.runtime.recordingState,
-                        isSessionEnded = uiState.runtime.isSessionEnded,
-                        hasSegments = uiState.segments.isNotEmpty(),
-                        onStart = { launchWithPermissions() },
-                        onPause = onPauseRecording,
-                        onResume = { launchWithPermissions() },
-                        onStop = onStopAndEndSession,
-                        onNewSession = onStartNewSession
+            AnimatedContent(
+                targetState = isIdleEmpty,
+                transitionSpec = {
+                    fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                },
+                label = "classroomBottomControl"
+            ) { compactIdle ->
+                if (compactIdle) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 28.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(28.dp))
+                                .bouncyClick(scaleDown = 0.96f, haptic = true) {
+                                    launchWithPermissions()
+                                },
+                            shape = RoundedCornerShape(28.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            shadowElevation = 6.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "开始远场转写",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val showPeekingMascot = uiState.segments.isNotEmpty() || uiState.runtime.draftText.isNotBlank()
+                    val cardTopPadding by animateDpAsState(
+                        targetValue = if (showPeekingMascot) 40.dp else 8.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
+                        label = "peekingMascotTopPadding"
                     )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        AnimatedVisibility(
+                            visible = showPeekingMascot,
+                            enter = slideInVertically(
+                                initialOffsetY = { it / 2 },
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 340f)
+                            ) + fadeIn(tween(180)),
+                            exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(140)),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(end = 26.dp)
+                        ) {
+                            SheepMascot(
+                                state = mascotState,
+                                audioLevel = uiState.audioLevel,
+                                showSoundwave = false,
+                                interactive = true,
+                                modifier = Modifier.size(56.dp)
+                            )
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = cardTopPadding, bottom = 8.dp),
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                            shadowElevation = 4.dp
+                        ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AnimatedVisibility(
+                                visible = uiState.runtime.isRecording || uiState.segments.isNotEmpty(),
+                                enter = expandVertically(spring()) + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                QuickClassroomActionsBar(
+                                    isGeneratingCatchup = uiState.runtime.isGeneratingCatchup,
+                                    pendingQuickTag = uiState.runtime.pendingQuickTag,
+                                    lastSegmentTag = uiState.segments.lastOrNull()?.tag.orEmpty(),
+                                    hasDraft = uiState.runtime.draftText.isNotBlank(),
+                                    onRequestCatchup = onRequestCatchup,
+                                    onApplyQuickTag = onApplyQuickTag
+                                )
+                            }
+
+                            val isRecordingOrPaused = uiState.runtime.isRecording || uiState.runtime.isPaused
+
+                            AnimatedVisibility(
+                                visible = isRecordingOrPaused && isControlCollapsed,
+                                enter = expandVertically(spring()) + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                CompactRecordingControlRow(
+                                    isRecording = uiState.runtime.isRecording,
+                                    isSpeechActive = uiState.runtime.isSpeechActive,
+                                    elapsedMs = uiState.runtime.elapsedMs,
+                                    onPause = onPauseRecording,
+                                    onResume = { launchWithPermissions() },
+                                    onStop = onStopAndEndSession,
+                                    onExpand = { isControlCollapsed = false }
+                                )
+                            }
+
+                            AnimatedVisibility(
+                                visible = isRecordingOrPaused && !isControlCollapsed,
+                                enter = expandVertically(spring()) + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        AudioLevelWaveformBar(
+                                            audioLevel = uiState.audioLevel,
+                                            isRecording = uiState.runtime.isRecording,
+                                            isPaused = uiState.runtime.isPaused,
+                                            isSpeechActive = uiState.runtime.isSpeechActive,
+                                            elapsedMs = uiState.runtime.elapsedMs,
+                                            vadEnabled = uiState.settings.vadEnabled,
+                                            audioEffectStatus = uiState.runtime.audioEffectStatus,
+                                            dspMetrics = uiState.dspMetrics
+                                        )
+                                        IconButton(
+                                            onClick = { isControlCollapsed = true },
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(4.dp)
+                                                .size(28.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                contentDescription = "收起波形",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+
+                                    RecordingControlBar(
+                                        recordingState = uiState.runtime.recordingState,
+                                        isSessionEnded = uiState.runtime.isSessionEnded,
+                                        hasSegments = uiState.segments.isNotEmpty(),
+                                        onStart = { launchWithPermissions() },
+                                        onPause = onPauseRecording,
+                                        onResume = { launchWithPermissions() },
+                                        onStop = onStopAndEndSession,
+                                        onNewSession = onStartNewSession
+                                    )
+                                }
+                            }
+
+                            if (!isRecordingOrPaused) {
+                                RecordingControlBar(
+                                    recordingState = uiState.runtime.recordingState,
+                                    isSessionEnded = uiState.runtime.isSessionEnded,
+                                    hasSegments = uiState.segments.isNotEmpty(),
+                                    onStart = { launchWithPermissions() },
+                                    onPause = onPauseRecording,
+                                    onResume = { launchWithPermissions() },
+                                    onStop = onStopAndEndSession,
+                                    onNewSession = onStartNewSession
+                                )
+                            }
+                        }
+                        }
+                    }
                 }
             }
         }
@@ -313,16 +506,112 @@ fun ClassroomScreen(
                     }
                 }
 
-                if (uiState.segments.isEmpty() && uiState.runtime.draftText.isBlank()) {
-                    EmptyClassroomPlaceholder(
-                        hasCredentials = uiState.settings.hasValidAsrCredentials(),
-                        hotwordCount = uiState.hotwords.size,
-                        onOpenHotwords = { showHotwordSheet = true },
-                        onOpenSettings = onOpenSettings,
+                TeacherQuestionBanner(
+                    question = uiState.runtime.activeTeacherQuestion,
+                    isAnalyzing = uiState.runtime.isAnalyzingQuestion,
+                    totalQuestionCount = uiState.teacherQuestions.size,
+                    onViewAllQuestions = onOpenQaTab,
+                    onDismiss = onDismissQuestion
+                )
+
+                CatchupSummaryBanner(
+                    points = uiState.runtime.catchupPoints,
+                    onDismiss = onDismissCatchup
+                )
+
+                AnimatedVisibility(
+                    visible = uiState.runtime.isSessionEnded && uiState.segments.isNotEmpty()
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp)
-                    )
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                if (uiState.runtime.sessionId > 0L) {
+                                    onOpenSessionDetail(uiState.runtime.sessionId)
+                                }
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (uiState.runtime.isGeneratingPostClass) {
+                                    "正在生成课后全文、课堂汇报与思维导图…"
+                                } else {
+                                    "查看课后全文、汇报与思维导图 →"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                if (uiState.segments.isEmpty() && uiState.runtime.draftText.isBlank()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        SheepEmptyHero(
+                            title = if (uiState.settings.hasValidAsrCredentials()) {
+                                "远场收音已就绪"
+                            } else {
+                                "欢迎来到绵羊课堂"
+                            },
+                            subtitle = if (uiState.settings.hasValidAsrCredentials()) {
+                                "坐教室后排也能清晰捕捉板书口述与老师提问。"
+                            } else {
+                                "先去右下角「设置」填入语音转写密钥，即可开始实时听课与 AI 整理。"
+                            },
+                            featureBadges = if (uiState.settings.hasValidAsrCredentials()) {
+                                listOf("远场拾音", "提问雷达", "思维导图")
+                            } else {
+                                emptyList()
+                            },
+                            primaryActionLabel = if (!uiState.settings.hasValidAsrCredentials()) {
+                                "去设置填入密钥"
+                            } else if (uiState.hotwords.isEmpty()) {
+                                "导入本课大纲 / 热词"
+                            } else {
+                                null
+                            },
+                            mascotState = mascotState,
+                            audioLevel = uiState.audioLevel,
+                            onPrimaryAction = if (!uiState.settings.hasValidAsrCredentials()) {
+                                onOpenSettings
+                            } else if (uiState.hotwords.isEmpty()) {
+                                { showHotwordSheet = true }
+                            } else {
+                                null
+                            },
+                            secondaryActionLabel = if (uiState.settings.hasValidAsrCredentials() && uiState.hotwords.isNotEmpty()) {
+                                "已加载 ${uiState.hotwords.size} 个课程热词 · 编辑"
+                            } else {
+                                null
+                            },
+                            onSecondaryAction = if (uiState.settings.hasValidAsrCredentials() && uiState.hotwords.isNotEmpty()) {
+                                { showHotwordSheet = true }
+                            } else {
+                                null
+                            }
+                        )
+                    }
                 } else {
                     LazyColumn(
                         state = listState,
@@ -414,6 +703,10 @@ fun ClassroomScreen(
         SegmentDetailDialog(
             segment = seg,
             onToggleStar = { onToggleStar(seg) },
+            onUpdateTag = { newTag ->
+                onUpdateSegmentTag(seg.id, newTag)
+                selectedSegment = seg.copy(tag = newTag)
+            },
             onCopy = { text ->
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("绵羊课堂字幕", text))
@@ -465,24 +758,32 @@ private fun ConnectionStatusRow(
 private fun FinalTranscriptCard(
     segment: TranscriptSegmentEntity,
     onClick: () -> Unit,
-    onToggleStar: () -> Unit
+    onToggleStar: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Card(
-        modifier = Modifier
+    val hasAccent = segment.isStarred || segment.tag.isNotEmpty()
+    val accentBg = if (hasAccent) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme.background
+    }
+    val accentBorder = when {
+        segment.isStarred -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+        segment.tag.isNotEmpty() -> MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
+        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+    }
+
+    Surface(
+        modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clip(RoundedCornerShape(14.dp))
+            .bouncyClick(scaleDown = 0.985f, onClick = onClick),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        border = if (segment.isStarred) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f))
-        } else {
-            BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-        }
+        color = accentBg,
+        border = if (hasAccent) BorderStroke(1.dp, accentBorder) else null
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -502,7 +803,7 @@ private fun FinalTranscriptCard(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -520,6 +821,7 @@ private fun FinalTranscriptCard(
                             )
                         }
                     }
+                    SheepTagBadge(tag = segment.tag)
                 }
 
                 if (segment.isStarred) {
@@ -538,7 +840,10 @@ private fun FinalTranscriptCard(
 
             Text(
                 text = segment.displayText,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 16.5.sp,
+                    lineHeight = 25.sp
+                ),
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
@@ -571,6 +876,87 @@ private fun DraftTranscriptCard(draftText: String) {
 }
 
 @Composable
+private fun CompactRecordingControlRow(
+    isRecording: Boolean,
+    isSpeechActive: Boolean,
+    elapsedMs: Long,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit,
+    onExpand: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            PulsingStatusDot(
+                color = if (isRecording && isSpeechActive) StatusConnected else if (isRecording) MaterialTheme.colorScheme.primary else StatusDisconnected,
+                active = isRecording,
+                size = 7.dp
+            )
+            Text(
+                text = ClassroomRepository.formatDurationReadable(elapsedMs),
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = if (isRecording) "录音中" else "已暂停",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilledTonalIconButton(
+                onClick = if (isRecording) onPause else onResume,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = if (isRecording) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isRecording) "暂停" else "继续",
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            FilledTonalIconButton(
+                onClick = onStop,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Stop,
+                    contentDescription = "结束课堂",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            TextButton(
+                onClick = onExpand,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = "展开波形",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Text("展开", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+            }
+        }
+    }
+}
+
+@Composable
 private fun RecordingControlBar(
     recordingState: RecordingState,
     isSessionEnded: Boolean,
@@ -581,127 +967,108 @@ private fun RecordingControlBar(
     onStop: () -> Unit,
     onNewSession: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        when (recordingState) {
-            RecordingState.IDLE -> {
-                if (isSessionEnded && hasSegments) {
-                    OutlinedButton(
-                        onClick = onNewSession,
-                        modifier = Modifier.weight(1f)
+    AnimatedContent(
+        targetState = recordingState,
+        transitionSpec = {
+            fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+        },
+        label = "recordingControlBar"
+    ) { state ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            when (state) {
+                RecordingState.IDLE -> {
+                    if (isSessionEnded && hasSegments) {
+                        OutlinedButton(
+                            onClick = onNewSession,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("新建课堂", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    Button(
+                        onClick = onStart,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .height(48.dp)
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("新建课堂")
+                        Text(if (isSessionEnded) "开始新课转写" else "开始远场转写", maxLines = 1, softWrap = false)
                     }
                 }
-                Button(
-                    onClick = onStart,
-                    modifier = Modifier
-                        .weight(1.4f)
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (isSessionEnded) "开始新课转写" else "开始远场转写")
-                }
-            }
 
-            RecordingState.RECORDING -> {
-                FilledTonalButton(
-                    onClick = onPause,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("暂停")
+                RecordingState.RECORDING -> {
+                    FilledTonalButton(
+                        onClick = onPause,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("暂停", maxLines = 1, softWrap = false)
+                    }
+                    Button(
+                        onClick = onStop,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        PulsingStatusDot(
+                            color = MaterialTheme.colorScheme.onError,
+                            active = true,
+                            size = 6.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("结束课堂", maxLines = 1, softWrap = false)
+                    }
                 }
-                Button(
-                    onClick = onStop,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("结束课堂")
-                }
-            }
 
-            RecordingState.PAUSED -> {
-                Button(
-                    onClick = onResume,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("继续转写")
-                }
-                OutlinedButton(
-                    onClick = onStop,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("结束课堂")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyClassroomPlaceholder(
-    hasCredentials: Boolean,
-    hotwordCount: Int,
-    onOpenHotwords: () -> Unit,
-    onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Mic,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-            modifier = Modifier.size(52.dp)
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-        Text(
-            text = "绵羊课堂 · 远场课堂转写",
-            style = MaterialTheme.typography.titleLarge
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "已就绪：VOICE_COMMUNICATION 波束成形 · 80Hz 高通去空调嗡鸣 · Silero VAD 320ms 预缓冲防吞字",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(18.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = onOpenHotwords) {
-                Text(if (hotwordCount > 0) "已导入 $hotwordCount 个热词" else "导入大纲/热词")
-            }
-            if (!hasCredentials) {
-                Button(onClick = onOpenSettings) {
-                    Text("配置 ASR 密钥")
+                RecordingState.PAUSED -> {
+                    Button(
+                        onClick = onResume,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("继续转写", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onStop,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("结束课堂", maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -741,4 +1108,112 @@ private fun RenameSessionDialog(
             }
         }
     )
+}
+
+@Composable
+private fun QuickClassroomActionsBar(
+    isGeneratingCatchup: Boolean,
+    pendingQuickTag: String,
+    lastSegmentTag: String,
+    hasDraft: Boolean,
+    onRequestCatchup: () -> Unit,
+    onApplyQuickTag: (String) -> Unit
+) {
+    val activeTag = if (hasDraft) pendingQuickTag else lastSegmentTag
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FilterChip(
+            selected = false,
+            enabled = !isGeneratingCatchup,
+            onClick = onRequestCatchup,
+            leadingIcon = {
+                if (isGeneratingCatchup) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            },
+            label = { Text(if (isGeneratingCatchup) "总结中..." else "刚讲了啥") }
+        )
+
+        listOf(
+            SegmentTag.EXAM to "🔥 考点",
+            SegmentTag.HOMEWORK to "📝 作业",
+            SegmentTag.CONFUSED to "❓ 没听懂"
+        ).forEach { (tagVal, label) ->
+            FilterChip(
+                selected = activeTag == tagVal,
+                onClick = { onApplyQuickTag(tagVal) },
+                label = { Text(label) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CatchupSummaryBanner(
+    points: List<String>,
+    onDismiss: () -> Unit
+) {
+    AnimatedVisibility(visible = points.isNotEmpty()) {
+        Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "走神速览 · 刚才讲了什么",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭速览",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                points.forEach { point ->
+                    Text(
+                        text = "• $point",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+    }
 }

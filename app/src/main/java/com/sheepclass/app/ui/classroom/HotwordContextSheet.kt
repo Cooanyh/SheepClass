@@ -112,11 +112,12 @@ fun HotwordContextSheet(
             ) {
                 OutlinedButton(
                     onClick = { txtPickerLauncher.launch(arrayOf("text/plain", "text/*")) },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("导入 .txt")
+                    Text("导入 .txt", maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(
                     onClick = {
@@ -132,12 +133,13 @@ fun HotwordContextSheet(
                             "已提取 ${extracted.size} 个专业热词"
                         }
                     },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f),
                     enabled = outlineText.isNotBlank()
                 ) {
                     Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("提取热词")
+                    Text("提取热词", maxLines = 1, softWrap = false)
                 }
             }
 
