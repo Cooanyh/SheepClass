@@ -124,6 +124,7 @@ class ClassroomSessionController(
     private val recentCandidateWindow = RecentQuestionWindow(windowMs = 15_000L)
     private val answeredQuestionWindow = RecentQuestionWindow()
     private var pendingQuestionDebounceJob: Job? = null
+    private var lastSoftCueTriggerMs: Long = 0L
 
     private val _runtimeState = MutableStateFlow(SessionRuntimeState())
     val runtimeState: StateFlow<SessionRuntimeState> = _runtimeState.asStateFlow()
@@ -201,6 +202,7 @@ class ClassroomSessionController(
             answeredQuestionWindow.clear()
             pendingQuestionDebounceJob?.cancel()
             pendingQuestionDebounceJob = null
+            lastSoftCueTriggerMs = 0L
         } else {
             reconnectTimeOffsetMs = _runtimeState.value.elapsedMs
         }
@@ -738,12 +740,26 @@ class ClassroomSessionController(
                 append(utt.text.trim())
             }.trim()
 
+            val useTwoStageGate = latestSettings.refineLlmSeparate &&
+                latestSettings.hasValidRefineLlmCredentials() &&
+                latestSettings.hasValidLlmCredentials()
+
             if (latestSettings.autoDetectTeacherQuestion &&
                 (latestSettings.hasValidLlmCredentials() || latestSettings.hasValidRefineLlmCredentials()) &&
                 checkedQuestionKeys.add("${utt.utteranceKey}:${utt.text}")
             ) {
-                val decision = QuestionRadarDetector.evaluateCandidate(utt.text, slidingCandidate)
+                val hasStrongSignal = QuestionRadarDetector.hasQuestionSignal(utt.text) ||
+                    QuestionRadarDetector.hasQuestionSignal(slidingCandidate)
+                val softCueCooldownOk = nowMs - lastSoftCueTriggerMs >= SOFT_CUE_COOLDOWN_MS
+                val decision = QuestionRadarDetector.evaluateCandidate(
+                    latestUtterance = utt.text,
+                    slidingWindowText = slidingCandidate,
+                    allowSoftCues = useTwoStageGate && softCueCooldownOk
+                )
                 if (decision != QuestionTriggerDecision.IGNORE) {
+                    if (!hasStrongSignal) {
+                        lastSoftCueTriggerMs = nowMs
+                    }
                     val targetCandidate = if (QuestionRadarDetector.hasQuestionSignal(utt.text)) {
                         // Current utterance is already a self-contained question; don't glue earlier answered questions onto it
                         utt.text
@@ -859,13 +875,43 @@ class ClassroomSessionController(
                     hotwords = classroomRepository.decodeHotwords(session.hotwordsJson),
                     outlineText = session.outlineText
                 )
-                val analysis = classroomAiAssistant.analyzeTeacherQuestion(
-                    settings = settings,
-                    outlineAndHotwords = contextText,
-                    recentContextSentences = recentContext,
-                    candidateSentence = candidateSentence,
-                    recentlyAnsweredQuestions = recentlyAnswered
-                )
+                val useTwoStageGate = settings.refineLlmSeparate &&
+                    settings.hasValidRefineLlmCredentials() &&
+                    settings.hasValidLlmCredentials()
+
+                val analysis = if (useTwoStageGate) {
+                    val gate = classroomAiAssistant.classifyTeacherQuestionFast(
+                        settings = settings,
+                        outlineAndHotwords = contextText,
+                        recentContextSentences = recentContext,
+                        candidateSentence = candidateSentence,
+                        recentlyAnsweredQuestions = recentlyAnswered
+                    )
+                    if (gate == null || !gate.isQuestion) {
+                        recentCandidateWindow.remove(candidateSentence)
+                        return@launch
+                    }
+                    val cleanedQuestion = gate.question.ifBlank { candidateSentence }
+                    val nowCheckMs = System.currentTimeMillis()
+                    if (answeredQuestionWindow.isDuplicate(cleanedQuestion, nowCheckMs)) {
+                        return@launch
+                    }
+                    classroomAiAssistant.answerDetectedQuestion(
+                        settings = settings,
+                        outlineAndHotwords = contextText,
+                        recentContextSentences = recentContext,
+                        cleanedQuestion = cleanedQuestion
+                    )
+                } else {
+                    classroomAiAssistant.analyzeTeacherQuestion(
+                        settings = settings,
+                        outlineAndHotwords = contextText,
+                        recentContextSentences = recentContext,
+                        candidateSentence = candidateSentence,
+                        recentlyAnsweredQuestions = recentlyAnswered
+                    )
+                }
+
                 if (analysis == null) {
                     recentCandidateWindow.remove(candidateSentence)
                     return@launch
@@ -992,5 +1038,6 @@ class ClassroomSessionController(
         private const val REFINE_IDLE_FLUSH_DELAY_MS = 15_000L
         private const val QUESTION_SLIDING_WINDOW_MS = 35_000L
         private const val QUESTION_DEBOUNCE_MS = 1_200L
+        private const val SOFT_CUE_COOLDOWN_MS = 4_000L
     }
 }

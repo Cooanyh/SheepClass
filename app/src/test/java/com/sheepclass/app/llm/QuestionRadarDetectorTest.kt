@@ -1,9 +1,15 @@
 package com.sheepclass.app.llm
 
+import com.sheepclass.app.data.prefs.AppSettings
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class QuestionRadarDetectorTest {
 
@@ -92,5 +98,83 @@ class QuestionRadarDetectorTest {
         assertEquals(QuestionTriggerDecision.TRIGGER_NOW, QuestionRadarDetector.evaluateCandidate(q2, q2))
         assertEquals(QuestionTriggerDecision.TRIGGER_NOW, QuestionRadarDetector.evaluateCandidate(q3, q3))
         assertEquals(QuestionTriggerDecision.TRIGGER_NOW, QuestionRadarDetector.evaluateCandidate(q4, q4))
+    }
+
+    @Test
+    fun softCueTriggersWhenTwoStageEnabledAndFiltersLogistics() {
+        val implicitPrompt = "同学把黑板上这个公式的条件和结论"
+        assertEquals(
+            QuestionTriggerDecision.IGNORE,
+            QuestionRadarDetector.evaluateCandidate(implicitPrompt, implicitPrompt, allowSoftCues = false)
+        )
+        assertEquals(
+            QuestionTriggerDecision.TRIGGER_NOW,
+            QuestionRadarDetector.evaluateCandidate(implicitPrompt, implicitPrompt, allowSoftCues = true)
+        )
+        assertEquals(
+            QuestionTriggerDecision.IGNORE,
+            QuestionRadarDetector.evaluateCandidate("翻到第42页", "翻到第42页", allowSoftCues = true)
+        )
+    }
+
+    @Test
+    fun twoStageClassifyAndAnswerRoutesToRefineThenAssistant() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        val client = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"choices":[{"message":{"role":"assistant","content":"{\"isQuestion\":true,\"question\":\"极限的定义是什么？\"}"}}]}""")
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"choices":[{"message":{"role":"assistant","content":"{\"isQuestion\":true,\"question\":\"极限的定义是什么？\",\"shortAnswer\":\"当自变量无限趋近某值时函数值无限趋近的固定常数。\",\"detailedAnswer\":\"用 ε-δ 语言严格刻画。\"}"}}]}""")
+            )
+
+            val baseUrl = server.url("/v1").toString()
+            val settings = AppSettings(
+                llmEnabled = true,
+                llmBaseUrl = baseUrl,
+                llmApiKey = "assistant-key",
+                llmModel = "deepseek-chat",
+                refineLlmSeparate = true,
+                refineLlmBaseUrl = baseUrl,
+                refineLlmApiKey = "refine-free-key",
+                refineLlmModel = "Qwen/Qwen2.5-7B-Instruct"
+            )
+            val assistant = ClassroomAiAssistant(client)
+
+            val gate = assistant.classifyTeacherQuestionFast(
+                settings = settings,
+                outlineAndHotwords = "高等数学、极限",
+                recentContextSentences = listOf("今天讲微积分基础"),
+                candidateSentence = "大家说一下这个极限的概念"
+            )
+            assertTrue(gate != null && gate.isQuestion)
+            assertEquals("极限的定义是什么？", gate!!.question)
+
+            val answer = assistant.answerDetectedQuestion(
+                settings = settings,
+                outlineAndHotwords = "高等数学、极限",
+                recentContextSentences = listOf("今天讲微积分基础"),
+                cleanedQuestion = gate.question
+            )
+            assertTrue(answer != null && answer.isQuestion)
+            assertTrue(answer!!.shortAnswer.contains("趋近"))
+
+            val req1 = server.takeRequest()
+            assertEquals("Bearer refine-free-key", req1.getHeader("Authorization"))
+            val req2 = server.takeRequest()
+            assertEquals("Bearer assistant-key", req2.getHeader("Authorization"))
+        } finally {
+            client.dispatcher.executorService.shutdown()
+            runCatching { server.shutdown() }
+        }
     }
 }

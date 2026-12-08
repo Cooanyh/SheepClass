@@ -32,6 +32,12 @@ data class TeacherQuestionAnalysis(
 )
 
 @Serializable
+data class FastQuestionGateResult(
+    val isQuestion: Boolean = false,
+    val question: String = ""
+)
+
+@Serializable
 data class MindMapNode(
     val title: String = "",
     val children: List<MindMapNode> = emptyList()
@@ -108,6 +114,112 @@ class ClassroomAiAssistant(
         ) ?: return@withContext null
 
         parseQuestionAnalysis(raw)
+    }
+
+    /**
+     * Stage-2 fast gate using the cheap/free Refinement LLM:
+     * determines whether a candidate utterance is a genuine academic question,
+     * strips classroom noise, resolves pronouns, and rejects duplicates.
+     */
+    suspend fun classifyTeacherQuestionFast(
+        settings: AppSettings,
+        outlineAndHotwords: String,
+        recentContextSentences: List<String>,
+        candidateSentence: String,
+        recentlyAnsweredQuestions: List<String> = emptyList()
+    ): FastQuestionGateResult? = withContext(Dispatchers.IO) {
+        if (!settings.hasValidRefineLlmCredentials()) return@withContext null
+        val gateSettings = settings.effectiveRefineLlmSettings()
+        val userPrompt = buildString {
+            appendLine("【课程大纲与热词】")
+            appendLine(outlineAndHotwords.trim().take(500).ifBlank { "（无）" })
+            appendLine()
+            appendLine("【最近上下文】")
+            if (recentContextSentences.isEmpty()) {
+                appendLine("（无）")
+            } else {
+                recentContextSentences.takeLast(8).forEach { appendLine("- $it") }
+            }
+            if (recentlyAnsweredQuestions.isNotEmpty()) {
+                appendLine()
+                appendLine("【最近 3 分钟已回答过的问题（若只是重复强调或点名追问同一问题，返回 isQuestion: false）】")
+                recentlyAnsweredQuestions.takeLast(5).forEach { appendLine("- $it") }
+            }
+            appendLine()
+            appendLine("【待判定片段】")
+            append(candidateSentence.trim())
+        }
+
+        val raw = callChatCompletion(
+            category = CostCategory.QUESTION_RADAR,
+            settings = gateSettings,
+            systemPrompt = FAST_QUESTION_GATE_SYSTEM_PROMPT,
+            messages = listOf(ChatMessage(role = "user", content = userPrompt)),
+            temperature = 0.0,
+            maxTokens = 120
+        ) ?: return@withContext null
+
+        parseFastQuestionGate(raw)
+    }
+
+    /**
+     * Stage-3 answer generation using the strong Assistant LLM on an already-confirmed question.
+     */
+    suspend fun answerDetectedQuestion(
+        settings: AppSettings,
+        outlineAndHotwords: String,
+        recentContextSentences: List<String>,
+        cleanedQuestion: String
+    ): TeacherQuestionAnalysis? = withContext(Dispatchers.IO) {
+        if (!settings.hasValidLlmCredentials()) return@withContext null
+        val userPrompt = buildString {
+            appendLine("【课程大纲与热词】")
+            appendLine(outlineAndHotwords.trim().take(600).ifBlank { "（无）" })
+            appendLine()
+            appendLine("【最近上下文】")
+            if (recentContextSentences.isEmpty()) {
+                appendLine("（无）")
+            } else {
+                recentContextSentences.takeLast(8).forEach { appendLine("- $it") }
+            }
+            appendLine()
+            appendLine("【已确认的老师提问】")
+            append(cleanedQuestion.trim())
+        }
+
+        val raw = callChatCompletion(
+            category = CostCategory.QUESTION_RADAR,
+            settings = settings,
+            systemPrompt = CONFIRMED_QUESTION_ANSWER_SYSTEM_PROMPT,
+            messages = listOf(ChatMessage(role = "user", content = userPrompt)),
+            temperature = 0.0,
+            maxTokens = 420
+        ) ?: return@withContext null
+
+        val parsed = parseQuestionAnalysis(raw) ?: return@withContext null
+        if (parsed.shortAnswer.isNotBlank()) {
+            parsed.copy(
+                isQuestion = true,
+                question = parsed.question.ifBlank { cleanedQuestion.trim() }
+            )
+        } else {
+            parsed
+        }
+    }
+
+    internal fun parseFastQuestionGate(rawContent: String): FastQuestionGateResult? {
+        val noThink = THINK_BLOCK_REGEX.replace(rawContent, "").trim()
+        val stripped = stripMarkdownCodeFences(noThink)
+        val objSlice = extractJsonObjectSubstring(stripped) ?: return null
+        return runCatching {
+            val obj = assistantJson.parseToJsonElement(objSlice).jsonObject
+            val isQPrim = (obj["isQuestion"] ?: obj["is_question"])?.jsonPrimitive
+            val isQ = isQPrim?.booleanOrNull
+                ?: isQPrim?.contentOrNull?.equals("true", ignoreCase = true)
+                ?: false
+            val q = (obj["question"] ?: obj["question_text"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            FastQuestionGateResult(isQuestion = isQ, question = q)
+        }.getOrNull()
     }
 
     suspend fun generatePostClassArtifacts(
@@ -452,6 +564,17 @@ class ClassroomAiAssistant(
                 "2. 上下文指代消解：若问题中出现“它、这个公式、这两种方法、刚才那个过程”等指代词，必须结合【课程大纲与热词】和【刚刚讲过的上下文】还原出明确的主语再回答。\n" +
                 "3. 广义提问全捕捉：凡是概念询问、原理/因果追问、选择题（A还是B）、假设推演（如果……会怎样）、英文提问、或要求学生复述/对比/举例/计算的指令，即使老师稍后可能自己解答，均必须返回 isQuestion: true。\n" +
                 "4. 仅当整段话纯粹是课堂事务通知（无任何学科知识问题）、纯陈述讲课、或与【最近 3 分钟已回答过的问题】属于同一问题的重复强调/点名追问时，才返回 {\"isQuestion\": false, \"question\": \"\", \"shortAnswer\": \"\", \"detailedAnswer\": \"\"}。"
+
+        private const val FAST_QUESTION_GATE_SYSTEM_PROMPT =
+            "你是课堂提问快速分类器。只需判断【待判定片段】是否包含老师向学生提出的学科知识问题或思考指令，不要生成答案。\n" +
+                "严格返回纯 JSON：{\"isQuestion\": true/false, \"question\": \"剥离课堂杂音并补全指代后的清晰问题\"}\n" +
+                "规则：\n" +
+                "1. 概念询问、原理解释、计算推导、二选一、假设推演、英文提问或要求学生复述/对比/举例，均返回 isQuestion: true。\n" +
+                "2. 纯讲课陈述、纯事务通知（听得清吗/翻到第几页/交作业）或【最近3分钟已回答过】的重复追问，返回 {\"isQuestion\": false, \"question\": \"\"}。"
+
+        private const val CONFIRMED_QUESTION_ANSWER_SYSTEM_PROMPT =
+            "你是课堂实时助教，请针对【已确认的老师提问】立即给出极速救场答案。\n" +
+                "严格返回纯 JSON：{\"isQuestion\": true, \"question\": \"问题\", \"shortAnswer\": \"20~40字一句话秒答，让学生站起来扫一眼就能直接开口\", \"detailedAnswer\": \"分点简明解析与关键公式/术语\"}"
 
         private const val POLISH_FULL_TEXT_SYSTEM_PROMPT =
             "你是专业课堂笔记整理编辑。请将口语化的课堂语音实录整理为结构清晰、连贯流畅的书面讲义全文。\n" +

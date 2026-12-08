@@ -57,6 +57,10 @@ object QuestionRadarDetector {
         "([?？吗呢么]|一下|回答|说说|讲讲|举例|谈谈|简述)[。！？?!\\s]*$"
     )
 
+    private val SOFT_TEACHER_CUE_REGEX = Regex(
+        "(大家|同学|黑板|公式|定理|定义|性质|条件|结论|计算|等于|结果|答案|考点|注意|记住|例子|思路|步骤|方法|原因|影响|特点|意义|作用|关系)"
+    )
+
     fun isPureClassroomLogistics(text: String): Boolean {
         val clean = text.trim()
         if (clean.isEmpty()) return true
@@ -75,9 +79,17 @@ object QuestionRadarDetector {
         return clean.length >= 6 && TRAILING_QUESTION_PARTICLE.containsMatchIn(clean)
     }
 
+    fun hasSoftTeacherPromptCue(text: String): Boolean {
+        val clean = text.trim()
+        if (NON_CONTENT_REGEX.replace(clean, "").length < 8) return false
+        if (isPureClassroomLogistics(clean)) return false
+        return SOFT_TEACHER_CUE_REGEX.containsMatchIn(clean)
+    }
+
     fun evaluateCandidate(
         latestUtterance: String,
-        slidingWindowText: String
+        slidingWindowText: String,
+        allowSoftCues: Boolean = false
     ): QuestionTriggerDecision {
         val latestClean = latestUtterance.trim()
         val windowClean = slidingWindowText.trim()
@@ -96,7 +108,8 @@ object QuestionRadarDetector {
             INCOMPLETE_ENDING_REGEX.containsMatchIn(latestClean)
 
         val hasSignal = hasQuestionSignal(latestClean) || hasQuestionSignal(windowClean)
-        if (!hasSignal) {
+        val hasSoft = allowSoftCues && (hasSoftTeacherPromptCue(latestClean) || hasSoftTeacherPromptCue(windowClean))
+        if (!hasSignal && !hasSoft) {
             // If teacher starts a hypothetical ("假设...", "如果...") and pauses mid-sentence, debounce wait
             if (looksIncomplete && (latestClean.startsWith("假设") || latestClean.startsWith("如果") || latestClean.startsWith("假如"))) {
                 return QuestionTriggerDecision.DEBOUNCE_WAIT
