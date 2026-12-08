@@ -43,4 +43,24 @@ class QuestionDeduplicatorTest {
         assertFalse(assistant.looksLikeTeacherQuestion(part1))
         assertTrue(assistant.looksLikeTeacherQuestion(merged))
     }
+
+    @Test
+    fun broadQuestionTriggerAndResilientJsonParsingWork() {
+        val assistant = ClassroomAiAssistant(OkHttpClient())
+        assertTrue(assistant.looksLikeTeacherQuestion("什么是热带季风系统。"))
+        assertTrue(assistant.looksLikeTeacherQuestion("说说看拉格朗日乘数法的意义"))
+        assertTrue(assistant.looksLikeTeacherQuestion("大家记得牛顿第二定律吗。"))
+        assertTrue(assistant.looksLikeTeacherQuestion("请同学来回答一下它的特点"))
+
+        val snakeCaseWithThink = """
+            <think>学生需要回答热带季风的概念。</think>
+            ```json
+            {"is_question": true, "question": "什么是热带季风系统？", "short_answer": "受海陆热力性质差异和气压带风带季节移动影响形成的季风系统。", "detailed_answer": "1. 夏季吹西南风\n2. 冬季吹东北风"}
+            ```
+        """.trimIndent()
+        val parsed = assistant.parseQuestionAnalysis(snakeCaseWithThink)
+        assertTrue(parsed != null)
+        assertTrue(parsed!!.isQuestion)
+        assertTrue(parsed.shortAnswer.contains("季风"))
+    }
 }

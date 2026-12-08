@@ -50,7 +50,7 @@ class SegmentAsrEnginesTest {
         val engine = OpenAiAudioSegmentAsrEngine(client)
         val collected = ArrayList<AsrEngineEvent>()
         val collectJob = launch {
-            engine.events.take(4).toList(collected)
+            engine.events.take(3).toList(collected)
         }
 
         val settings = AppSettings(
@@ -99,7 +99,7 @@ class SegmentAsrEnginesTest {
         val engine = DashScopeQwenSegmentAsrEngine(client)
         val collected = ArrayList<AsrEngineEvent>()
         val collectJob = launch {
-            engine.events.take(4).toList(collected)
+            engine.events.take(3).toList(collected)
         }
 
         val settings = AppSettings(

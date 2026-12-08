@@ -14,6 +14,10 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -62,7 +66,8 @@ class ClassroomAiAssistant(
         val clean = text.trim()
         if (clean.length < 5) return false
         if (clean.contains('?') || clean.contains('？')) return true
-        return QUESTION_PATTERN.containsMatchIn(clean)
+        if (QUESTION_PATTERN.containsMatchIn(clean)) return true
+        return clean.length >= 6 && TRAILING_QUESTION_PARTICLE.containsMatchIn(clean)
     }
 
     suspend fun analyzeTeacherQuestion(
@@ -72,7 +77,11 @@ class ClassroomAiAssistant(
         candidateSentence: String,
         recentlyAnsweredQuestions: List<String> = emptyList()
     ): TeacherQuestionAnalysis? = withContext(Dispatchers.IO) {
-        if (!settings.hasValidLlmCredentials()) return@withContext null
+        val effectiveSettings = when {
+            settings.hasValidLlmCredentials() -> settings
+            settings.hasValidRefineLlmCredentials() -> settings.effectiveRefineLlmSettings()
+            else -> return@withContext null
+        }
         val userPrompt = buildString {
             appendLine("【课程大纲与热词】")
             appendLine(outlineAndHotwords.trim().take(600).ifBlank { "（无）" })
@@ -85,7 +94,7 @@ class ClassroomAiAssistant(
             }
             if (recentlyAnsweredQuestions.isNotEmpty()) {
                 appendLine()
-                appendLine("【最近 3 分钟已回答过的问题（若当前只是重复强调或点名追问同一问题，请务必返回 is_question: false）】")
+                appendLine("【最近 3 分钟已回答过的问题（若当前只是重复强调或点名追问同一问题，请务必返回 isQuestion: false）】")
                 recentlyAnsweredQuestions.takeLast(5).forEach { appendLine("- $it") }
             }
             appendLine()
@@ -95,7 +104,7 @@ class ClassroomAiAssistant(
 
         val raw = callChatCompletion(
             category = CostCategory.QUESTION_RADAR,
-            settings = settings,
+            settings = effectiveSettings,
             systemPrompt = QUESTION_RADAR_SYSTEM_PROMPT,
             messages = listOf(ChatMessage(role = "user", content = userPrompt)),
             temperature = 0.0,
@@ -225,10 +234,24 @@ class ClassroomAiAssistant(
     }
 
     internal fun parseQuestionAnalysis(rawContent: String): TeacherQuestionAnalysis? {
-        val stripped = stripMarkdownCodeFences(rawContent)
+        val noThink = THINK_BLOCK_REGEX.replace(rawContent, "").trim()
+        val stripped = stripMarkdownCodeFences(noThink)
         val objSlice = extractJsonObjectSubstring(stripped) ?: return null
         return runCatching {
-            assistantJson.decodeFromString<TeacherQuestionAnalysis>(objSlice)
+            val obj = assistantJson.parseToJsonElement(objSlice).jsonObject
+            val isQPrim = (obj["isQuestion"] ?: obj["is_question"])?.jsonPrimitive
+            val isQ = isQPrim?.booleanOrNull
+                ?: isQPrim?.contentOrNull?.equals("true", ignoreCase = true)
+                ?: false
+            val q = (obj["question"] ?: obj["question_text"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val shortAns = (obj["shortAnswer"] ?: obj["short_answer"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val detailAns = (obj["detailedAnswer"] ?: obj["detailed_answer"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            TeacherQuestionAnalysis(
+                isQuestion = isQ,
+                question = q,
+                shortAnswer = shortAns,
+                detailedAnswer = detailAns
+            )
         }.getOrNull()
     }
 
@@ -422,17 +445,19 @@ class ClassroomAiAssistant(
     companion object {
         private const val MAX_TRANSCRIPT_CHARS = 12_000
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
         private val QUESTION_PATTERN = Regex(
-            "(为什么|怎么|如何|哪个|哪些|什么意思|区别|谁来|谁能|大家想想|思考一下|请问|是不是|对不对|能不能|有没有|举个例子|等于多少|怎么算|叫什么|是什么)"
+            "(什么|为什么|为何|怎么|怎样|如何|哪个|哪些|哪里|哪儿|多少|几个|几种|何时|什么时候|哪一年|区别|联系|异同|谁来|谁能|谁知道|大家想想|想想看|思考一下|请问|是不是|对不对|能不能|有没有|记得吗|还记得|知道吗|举个例子|等于多少|怎么算|叫什么|说说|讲讲|解释一下|分析一下|总结一下|比较一下|推导一下|回答一下|请回答|来回答|你觉得|你认为|猜一下|谈谈|简述|列举)"
         )
+        private val TRAILING_QUESTION_PARTICLE = Regex("(吗|呢|么)[。！？?!\\s]*$")
 
         private const val QUESTION_RADAR_SYSTEM_PROMPT =
-            "你是课堂实时助教，负责判断老师是否正在向学生提问，并在需要时提供极速救场答案。\n" +
-                "请严格返回纯 JSON 对象（不要包含任何额外说明），格式为：\n" +
+            "你是课堂实时助教，负责高灵敏度捕捉老师向学生提出的知识性问题、思考题或点名提问，并提供极速救场答案。\n" +
+                "请严格返回纯 JSON 对象（不要包含任何额外说明或思考过程），字段名必须为 camelCase：\n" +
                 "{\"isQuestion\": true/false, \"question\": \"提炼后的简短问题\", \"shortAnswer\": \"20~40字一句话秒答，让学生站起来扫一眼就能直接开口\", \"detailedAnswer\": \"分点简明解析与关键公式/术语\"}\n" +
-                "规则：\n" +
-                "1. 如果是老师自问自答、课堂闲聊（如“听得清吗”、“翻到第几页”）或普通陈述句，必须返回 {\"isQuestion\": false, \"question\": \"\", \"shortAnswer\": \"\", \"detailedAnswer\": \"\"}。\n" +
-                "2. 如果确实是学科知识提问或点名思考题，isQuestion 为 true，shortAnswer 必须直击要害、口语化、20~40字。"
+                "判断规则：\n" +
+                "1. 只要是学科知识提问、概念辨析、计算/推导提问，或要求学生回答/解释/举例/对比的指令（即使老师稍后可能自己解答），都必须返回 isQuestion: true。\n" +
+                "2. 仅当属于纯课堂事务闲聊（如“听得清吗”、“翻到第几页”、“作业交了吗”、“下课了吗”）、纯陈述讲课或【最近3分钟已回答过】的重复追问时，才返回 {\"isQuestion\": false, \"question\": \"\", \"shortAnswer\": \"\", \"detailedAnswer\": \"\"}。"
 
         private const val POLISH_FULL_TEXT_SYSTEM_PROMPT =
             "你是专业课堂笔记整理编辑。请将口语化的课堂语音实录整理为结构清晰、连贯流畅的书面讲义全文。\n" +

@@ -65,6 +65,27 @@ class SmartAudioSegmenter(
     }
 
     @Synchronized
+    fun currentDurationMs(): Long {
+        return activeFrames.size.toLong() * PcmUtils.FRAME_DURATION_MS
+    }
+
+    @Synchronized
+    fun snapshotCurrentPcmBytes(): ByteArray? {
+        if (activeFrames.isEmpty()) return null
+        val totalSamples = activeFrames.sumOf { it.size }
+        val pcmBytes = ByteArray(totalSamples * 2)
+        var offset = 0
+        for (frame in activeFrames) {
+            for (s in frame) {
+                val v = s.toInt()
+                pcmBytes[offset++] = (v and 0xFF).toByte()
+                pcmBytes[offset++] = ((v ushr 8) and 0xFF).toByte()
+            }
+        }
+        return pcmBytes
+    }
+
+    @Synchronized
     fun flush(currentElapsedMs: Long): AudioSegment? {
         if (activeFrames.isEmpty()) return null
         val durationMs = activeFrames.size.toLong() * PcmUtils.FRAME_DURATION_MS

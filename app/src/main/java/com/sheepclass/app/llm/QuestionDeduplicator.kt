@@ -118,6 +118,13 @@ class RecentQuestionWindow(
     }
 
     @Synchronized
+    fun remove(questionText: String) {
+        val clean = questionText.trim()
+        if (clean.isEmpty()) return
+        entries.removeAll { it.text == clean || QuestionDeduplicator.isSemanticallyDuplicate(clean, it.text) }
+    }
+
+    @Synchronized
     fun clear() {
         entries.clear()
     }

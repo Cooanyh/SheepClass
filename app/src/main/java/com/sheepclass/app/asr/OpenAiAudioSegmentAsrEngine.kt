@@ -53,14 +53,23 @@ class OpenAiAudioSegmentAsrEngine(
 ) : AsrEngine {
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val segmenter = SmartAudioSegmenter()
-    private val uploadSemaphore = Semaphore(2)
+    private val segmenter = SmartAudioSegmenter(
+        minSegmentMs = 700L,
+        softMaxMs = 4_000L,
+        hardMaxMs = 5_500L,
+        overlapFrames = 8
+    )
+    private val uploadSemaphore = Semaphore(3)
     private val orderMutex = Mutex()
     private val pendingResults = TreeMap<Long, OrderedResult>()
     private var nextEmitSeq = 1L
     private var activeUploads = 0
     private val activeJobs = ArrayList<Job>()
     private val stopped = AtomicBoolean(true)
+    private val previewInFlight = AtomicBoolean(false)
+
+    @Volatile
+    private var lastPreviewDurationMs: Long = 0L
 
     @Volatile
     private var currentSettings: AppSettings = AppSettings()
@@ -92,6 +101,8 @@ class OpenAiAudioSegmentAsrEngine(
         currentSettings = settings
         currentHotwords = hotwords
         lastElapsedMs = 0L
+        lastPreviewDurationMs = 0L
+        previewInFlight.set(false)
         segmenter.reset()
         synchronized(activeJobs) { activeJobs.clear() }
         ioScope.launch {
@@ -114,7 +125,31 @@ class OpenAiAudioSegmentAsrEngine(
         lastElapsedMs = currentElapsedMs
         val segments = segmenter.onVadFrames(vadResult, boostedFrames, currentElapsedMs)
         for (segment in segments) {
+            lastPreviewDurationMs = 0L
             enqueueSegmentUpload(segment)
+        }
+        if (vadResult.speechJustEnded) {
+            lastPreviewDurationMs = 0L
+            return
+        }
+        // Incremental live draft preview for zero-cost endpoints (SiliconFlow free / local self-hosted)
+        if (segments.isEmpty() &&
+            boostedFrames.isNotEmpty() &&
+            currentSettings.effectiveAsrPricePerMinuteCny() == 0.0f
+        ) {
+            val curMs = segmenter.currentDurationMs()
+            if (curMs >= PREVIEW_START_MS &&
+                curMs - lastPreviewDurationMs >= PREVIEW_INTERVAL_MS &&
+                previewInFlight.compareAndSet(false, true)
+            ) {
+                val pcmSnapshot = segmenter.snapshotCurrentPcmBytes()
+                if (pcmSnapshot != null) {
+                    lastPreviewDurationMs = curMs
+                    enqueuePreviewUpload(pcmSnapshot)
+                } else {
+                    previewInFlight.set(false)
+                }
+            }
         }
     }
 
@@ -144,6 +179,33 @@ class OpenAiAudioSegmentAsrEngine(
         _connectionState.value = AsrConnectionState.DISCONNECTED
     }
 
+    private fun enqueuePreviewUpload(pcmBytes: ByteArray) {
+        val settings = currentSettings
+        val hotwords = currentHotwords
+        ioScope.launch {
+            try {
+                if (stopped.get()) return@launch
+                val text = uploadSemaphore.withPermit {
+                    transcribePcm(
+                        settings = settings,
+                        hotwords = hotwords,
+                        pcmBytes = pcmBytes,
+                        fileName = "preview.wav",
+                        silentErrors = true
+                    )
+                }
+                if (!stopped.get() && !text.isNullOrBlank()) {
+                    val clean = cleanTranscriptText(text)
+                    if (clean.isNotEmpty()) {
+                        _events.emit(AsrEngineEvent.DraftUpdated(clean))
+                    }
+                }
+            } finally {
+                previewInFlight.set(false)
+            }
+        }
+    }
+
     private fun enqueueSegmentUpload(segment: AudioSegment) {
         val settings = currentSettings
         val hotwords = currentHotwords
@@ -151,11 +213,16 @@ class OpenAiAudioSegmentAsrEngine(
             orderMutex.withLock {
                 activeUploads++
             }
-            _events.emit(AsrEngineEvent.DraftUpdated("正在识别第 ${segment.seq} 段语音…"))
 
             val text = try {
                 uploadSemaphore.withPermit {
-                    transcribeSegment(settings, hotwords, segment)
+                    transcribePcm(
+                        settings = settings,
+                        hotwords = hotwords,
+                        pcmBytes = segment.pcmBytes,
+                        fileName = "segment_${segment.seq}.wav",
+                        silentErrors = false
+                    )
                 }
             } finally {
                 orderMutex.withLock {
@@ -211,13 +278,15 @@ class OpenAiAudioSegmentAsrEngine(
         }
     }
 
-    private suspend fun transcribeSegment(
+    private suspend fun transcribePcm(
         settings: AppSettings,
         hotwords: List<String>,
-        segment: AudioSegment
+        pcmBytes: ByteArray,
+        fileName: String,
+        silentErrors: Boolean
     ): String? {
         val url = buildTranscriptionsUrl(settings.asrOpenAiBaseUrl)
-        val wavBytes = PcmUtils.encodePcm16MonoToWav(segment.pcmBytes)
+        val wavBytes = PcmUtils.encodePcm16MonoToWav(pcmBytes)
         val model = settings.asrOpenAiModel.trim()
 
         val bodyBuilder = MultipartBody.Builder()
@@ -226,7 +295,7 @@ class OpenAiAudioSegmentAsrEngine(
             .addFormDataPart("response_format", "json")
             .addFormDataPart(
                 "file",
-                "segment_${segment.seq}.wav",
+                fileName,
                 wavBytes.toRequestBody(WAV_MEDIA_TYPE)
             )
 
@@ -244,13 +313,15 @@ class OpenAiAudioSegmentAsrEngine(
         }
 
         val request = runCatching { reqBuilder.build() }.getOrElse { err ->
-            _events.emit(
-                AsrEngineEvent.ErrorOccurred(
-                    code = -2,
-                    message = "语音接口地址无效：${err.message}",
-                    fatal = true
+            if (!silentErrors) {
+                _events.emit(
+                    AsrEngineEvent.ErrorOccurred(
+                        code = -2,
+                        message = "语音接口地址无效：${err.message}",
+                        fatal = true
+                    )
                 )
-            )
+            }
             return null
         }
 
@@ -258,17 +329,19 @@ class OpenAiAudioSegmentAsrEngine(
             httpClient.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val apiMsg = runCatching {
-                        json.decodeFromString<OpenAiErrorEnvelope>(rawBody).error?.message
-                    }.getOrNull()?.takeIf { it.isNotBlank() }
-                    val fatal = response.code == 401 || response.code == 403
-                    _events.emit(
-                        AsrEngineEvent.ErrorOccurred(
-                            code = response.code,
-                            message = "切片转写失败 (${response.code})：${apiMsg ?: rawBody.take(120)}",
-                            fatal = fatal
+                    if (!silentErrors) {
+                        val apiMsg = runCatching {
+                            json.decodeFromString<OpenAiErrorEnvelope>(rawBody).error?.message
+                        }.getOrNull()?.takeIf { it.isNotBlank() }
+                        val fatal = response.code == 401 || response.code == 403
+                        _events.emit(
+                            AsrEngineEvent.ErrorOccurred(
+                                code = response.code,
+                                message = "切片转写失败 (${response.code})：${apiMsg ?: rawBody.take(120)}",
+                                fatal = fatal
+                            )
                         )
-                    )
+                    }
                     null
                 } else {
                     val parsed = runCatching {
@@ -278,13 +351,15 @@ class OpenAiAudioSegmentAsrEngine(
                 }
             }
         } catch (t: Throwable) {
-            _events.emit(
-                AsrEngineEvent.ErrorOccurred(
-                    code = -3,
-                    message = "切片转写网络异常：${t.message}",
-                    fatal = false
+            if (!silentErrors) {
+                _events.emit(
+                    AsrEngineEvent.ErrorOccurred(
+                        code = -3,
+                        message = "切片转写网络异常：${t.message}",
+                        fatal = false
+                    )
                 )
-            )
+            }
             null
         }
     }
@@ -295,6 +370,8 @@ class OpenAiAudioSegmentAsrEngine(
     )
 
     companion object {
+        private const val PREVIEW_START_MS = 2_200L
+        private const val PREVIEW_INTERVAL_MS = 2_000L
         private val WAV_MEDIA_TYPE = "audio/wav".toMediaType()
         private val SENSEVOICE_TAG_REGEX = Regex("<\\|[^|]+\\|>")
         private val json = Json {

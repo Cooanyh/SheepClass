@@ -119,7 +119,7 @@ class ClassroomSessionController(
     private val checkedQuestionKeys = HashSet<String>()
     private val recentContextSentences = ArrayDeque<String>(6)
     private val recentTimedUtterances = ArrayDeque<Pair<Long, String>>(4)
-    private val recentCandidateWindow = RecentQuestionWindow()
+    private val recentCandidateWindow = RecentQuestionWindow(windowMs = 15_000L)
     private val answeredQuestionWindow = RecentQuestionWindow()
 
     private val _runtimeState = MutableStateFlow(SessionRuntimeState())
@@ -734,7 +734,7 @@ class ClassroomSessionController(
             }.trim()
 
             if (latestSettings.autoDetectTeacherQuestion &&
-                latestSettings.hasValidLlmCredentials() &&
+                (latestSettings.hasValidLlmCredentials() || latestSettings.hasValidRefineLlmCredentials()) &&
                 (classroomAiAssistant.looksLikeTeacherQuestion(utt.text) ||
                     classroomAiAssistant.looksLikeTeacherQuestion(slidingCandidate)) &&
                 checkedQuestionKeys.add("${utt.utteranceKey}:${utt.text}")
@@ -805,7 +805,7 @@ class ClassroomSessionController(
         recentlyAnswered: List<String> = emptyList()
     ) {
         val settings = latestSettings
-        if (!settings.hasValidLlmCredentials()) return
+        if (!settings.hasValidLlmCredentials() && !settings.hasValidRefineLlmCredentials()) return
 
         ioScope.launch {
             _runtimeState.update { it.copy(isAnalyzingQuestion = true) }
@@ -821,7 +821,11 @@ class ClassroomSessionController(
                     recentContextSentences = recentContext,
                     candidateSentence = candidateSentence,
                     recentlyAnsweredQuestions = recentlyAnswered
-                ) ?: return@launch
+                )
+                if (analysis == null) {
+                    recentCandidateWindow.remove(candidateSentence)
+                    return@launch
+                }
 
                 if (analysis.isQuestion && analysis.shortAnswer.isNotBlank()) {
                     val finalQuestionText = analysis.question.ifBlank { candidateSentence }
@@ -839,6 +843,8 @@ class ClassroomSessionController(
                         timestampMs = timestampMs
                     )
                     _runtimeState.update { it.copy(activeTeacherQuestion = savedQuestion) }
+                } else {
+                    recentCandidateWindow.remove(candidateSentence)
                 }
             } finally {
                 _runtimeState.update { it.copy(isAnalyzingQuestion = false) }
