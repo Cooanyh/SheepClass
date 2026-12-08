@@ -1,14 +1,30 @@
+<div align="center">
+
+<img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" width="108" height="108" alt="绵羊课堂图标" />
+
 # 绵羊课堂 (SheepClass)
 
-> **只管抬头听课，整堂课绵羊替你记。**  
-> 仅依靠普通安卓手机自带麦克风，面向大学阶梯教室后排（10~15 米远场、高混响环境）的 Android 原生实时课堂记录与 AI 伴学笔记助手。
+**只管抬头听课，整堂课绵羊替你记。**  
+仅依靠普通安卓手机自带麦克风，面向大学阶梯教室后排（10~15 米远场、高混响环境）的 Android 原生实时课堂记录与 AI 伴学笔记助手。
 
-- **官方网站**：[https://static.coren.xin/sheepclass/index.html](https://static.coren.xin/sheepclass/index.html)
+<p>
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
+  <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.0.21" />
+  <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
+  <img src="https://img.shields.io/badge/License-GPLv3-blue?style=flat-square" alt="GPL-3.0" />
+</p>
 
-![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white)
-![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
-![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)
-![License](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)
+<p>
+  <a href="https://static.coren.xin/sheepclass/index.html"><strong>官方网站</strong></a>
+  ·
+  <a href="https://static.coren.xin/software/update/sheepclass/SheepClass-1.0.0.apk"><strong>高速下载 APK</strong></a>
+  ·
+  <a href="https://github.com/Cooanyh/SheepClass/releases/latest"><strong>GitHub Releases</strong></a>
+  ·
+  <a href="THIRD_PARTY_NOTICES.md"><strong>第三方许可</strong></a>
+</p>
+
+</div>
 
 ---
 
