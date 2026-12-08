@@ -24,8 +24,33 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("SHEEPCLASS_KEYSTORE_PATH")
+                ?: (project.findProperty("SHEEPCLASS_KEYSTORE_PATH") as String?)
+            val ksPass = System.getenv("SHEEPCLASS_KEYSTORE_PASS")
+                ?: (project.findProperty("SHEEPCLASS_KEYSTORE_PASS") as String?)
+            val ksAlias = System.getenv("SHEEPCLASS_KEY_ALIAS")
+                ?: (project.findProperty("SHEEPCLASS_KEY_ALIAS") as String?)
+                ?: "sheepclass"
+            val keyPass = System.getenv("SHEEPCLASS_KEY_PASS")
+                ?: (project.findProperty("SHEEPCLASS_KEY_PASS") as String?)
+                ?: ksPass
+            if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = keyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
+            val relSigning = signingConfigs.getByName("release")
+            if (relSigning.storeFile != null && relSigning.storeFile!!.exists()) {
+                signingConfig = relSigning
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
