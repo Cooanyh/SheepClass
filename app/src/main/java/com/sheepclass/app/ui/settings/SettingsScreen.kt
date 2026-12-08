@@ -42,12 +42,16 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
@@ -95,6 +99,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.sheepclass.app.asr.LocalModelState
 import com.sheepclass.app.data.prefs.AppSettings
 import com.sheepclass.app.data.prefs.AsrAuthMode
 import com.sheepclass.app.data.prefs.AsrEngineType
@@ -164,6 +169,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val persisted by viewModel.savedSettings.collectAsState()
     val probeState by viewModel.probeState.collectAsState()
+    val localModelState by viewModel.localModelState.collectAsState()
 
     var draft by remember { mutableStateOf(persisted) }
     var initialized by remember { mutableStateOf(false) }
@@ -252,9 +258,21 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val asrReady = if (persisted.asrEngineType == AsrEngineType.LOCAL_OFFLINE) {
+                        localModelState is LocalModelState.Ready
+                    } else {
+                        persisted.hasValidAsrCredentials()
+                    }
                     SheepStatusPill(
-                        label = if (persisted.hasValidAsrCredentials()) "语音转写：已就绪" else "语音转写：未填密钥",
-                        active = persisted.hasValidAsrCredentials(),
+                        label = when {
+                            persisted.asrEngineType == AsrEngineType.LOCAL_OFFLINE && localModelState is LocalModelState.Ready ->
+                                "本地离线：已就绪"
+                            persisted.asrEngineType == AsrEngineType.LOCAL_OFFLINE ->
+                                "本地离线：待下载"
+                            asrReady -> "语音转写：已就绪"
+                            else -> "语音转写：未填密钥"
+                        },
+                        active = asrReady,
                         activeColor = StatusConnected,
                         inactiveColor = StatusDisconnected,
                         modifier = Modifier
@@ -290,15 +308,39 @@ fun SettingsScreen(
                     onClick = { openSheet(SettingsSheetType.APPEARANCE) }
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                val asrNavReady = if (persisted.asrEngineType == AsrEngineType.LOCAL_OFFLINE) {
+                    localModelState is LocalModelState.Ready
+                } else {
+                    persisted.hasValidAsrCredentials()
+                }
+                val asrSubtitle = when (persisted.asrEngineType) {
+                    AsrEngineType.LOCAL_OFFLINE -> if (localModelState is LocalModelState.Ready) {
+                        "本地离线 · SenseVoice 模型已就绪 (0 元)"
+                    } else {
+                        "本地离线 · 点击下载离线模型 (0 元)"
+                    }
+                    AsrEngineType.OPENAI_AUDIO_SEGMENT -> if (asrNavReady) {
+                        "免费云端 · 已就绪 (${persisted.activeAsrModelLabel()})"
+                    } else {
+                        "免费云端 · 推荐 0 元，点击填入密钥"
+                    }
+                    AsrEngineType.DASHSCOPE_QWEN_SEGMENT,
+                    AsrEngineType.DASHSCOPE_REALTIME -> if (asrNavReady) {
+                        "高精度云端 · 已就绪 (${persisted.asrEngineType.shortName})"
+                    } else {
+                        "高精度云端 · 点击填入阿里云百炼密钥"
+                    }
+                    AsrEngineType.VOLC_REALTIME -> if (asrNavReady) {
+                        "火山豆包 · 已就绪 (已开静默断连)"
+                    } else {
+                        "火山豆包 · 点击填入豆包语音密钥"
+                    }
+                }
                 SettingsNavRow(
                     icon = Icons.Rounded.GraphicEq,
                     title = "语音转写 (ASR)",
-                    subtitle = if (persisted.hasValidAsrCredentials()) {
-                        "已就绪 · ${persisted.asrEngineType.shortName} (${persisted.activeAsrModelLabel()})"
-                    } else {
-                        "未填密钥 · 当前：${persisted.asrEngineType.shortName} (${persisted.asrEngineType.badge})"
-                    },
-                    statusDotColor = if (persisted.hasValidAsrCredentials()) StatusConnected else StatusDisconnected,
+                    subtitle = asrSubtitle,
+                    statusDotColor = if (asrNavReady) StatusConnected else StatusDisconnected,
                     onClick = { openSheet(SettingsSheetType.ASR) }
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
@@ -409,6 +451,12 @@ fun SettingsScreen(
 
                 SettingsSheetType.ASR -> AsrSheetContent(
                     draft = draft,
+                    localModelState = localModelState,
+                    deviceTotalRamGb = viewModel.deviceTotalRamGb,
+                    isRecommendedForLocalModel = viewModel.isRecommendedForLocalModel,
+                    onStartDownloadLocalModel = { viewModel.startLocalModelDownload() },
+                    onCancelDownloadLocalModel = { viewModel.cancelLocalModelDownload() },
+                    onDeleteLocalModel = { viewModel.deleteLocalModel() },
                     onUpdateDraft = { draft = it }
                 )
 
@@ -704,25 +752,77 @@ private fun AppearanceSheetContent(
 @Composable
 private fun AsrSheetContent(
     draft: AppSettings,
+    localModelState: LocalModelState,
+    deviceTotalRamGb: Int,
+    isRecommendedForLocalModel: Boolean,
+    onStartDownloadLocalModel: () -> Unit,
+    onCancelDownloadLocalModel: () -> Unit,
+    onDeleteLocalModel: () -> Unit,
     onUpdateDraft: (AppSettings) -> Unit
 ) {
     var showAsrSecret by remember { mutableStateOf(false) }
 
+    val isDashScopeSelected = draft.asrEngineType == AsrEngineType.DASHSCOPE_QWEN_SEGMENT ||
+        draft.asrEngineType == AsrEngineType.DASHSCOPE_REALTIME
+
     Text(
-        text = "识别引擎（按成本与体验自由切换）",
+        text = "选择转写模式",
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurface
     )
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        AsrEngineType.entries.forEach { engineType ->
-            val selected = draft.asrEngineType == engineType
-            FilterChip(
-                selected = selected,
-                onClick = { onUpdateDraft(draft.copy(asrEngineType = engineType)) },
-                label = { Text("${engineType.shortName} · ${engineType.badge}") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            PresetModeCard(
+                title = "免费云端",
+                badge = "推荐 · 0 元",
+                description = "不占手机内存，国内直连免费转写",
+                icon = Icons.Rounded.CloudQueue,
+                selected = draft.asrEngineType == AsrEngineType.OPENAI_AUDIO_SEGMENT,
+                onClick = { onUpdateDraft(draft.copy(asrEngineType = AsrEngineType.OPENAI_AUDIO_SEGMENT)) },
+                modifier = Modifier.weight(1f)
+            )
+            PresetModeCard(
+                title = "高精度云端",
+                badge = "约 2–3 毛/半h",
+                description = "阿里云百炼，后排远场更准",
+                icon = Icons.Rounded.AutoAwesome,
+                selected = isDashScopeSelected,
+                onClick = {
+                    val target = if (isDashScopeSelected) {
+                        draft.asrEngineType
+                    } else {
+                        AsrEngineType.DASHSCOPE_QWEN_SEGMENT
+                    }
+                    onUpdateDraft(draft.copy(asrEngineType = target))
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            PresetModeCard(
+                title = "本地离线",
+                badge = "0 元 · 免联网",
+                description = "手机本地运行，12GB+ 机型推荐",
+                icon = Icons.Rounded.Memory,
+                selected = draft.asrEngineType == AsrEngineType.LOCAL_OFFLINE,
+                onClick = { onUpdateDraft(draft.copy(asrEngineType = AsrEngineType.LOCAL_OFFLINE)) },
+                modifier = Modifier.weight(1f)
+            )
+            PresetModeCard(
+                title = "火山豆包",
+                badge = "原版极速",
+                description = "保留原版流式，已开静默断连",
+                icon = Icons.Rounded.Speed,
+                selected = draft.asrEngineType == AsrEngineType.VOLC_REALTIME,
+                onClick = { onUpdateDraft(draft.copy(asrEngineType = AsrEngineType.VOLC_REALTIME)) },
+                modifier = Modifier.weight(1f)
             )
         }
     }
@@ -730,129 +830,135 @@ private fun AsrSheetContent(
     when (draft.asrEngineType) {
         AsrEngineType.OPENAI_AUDIO_SEGMENT -> {
             val activePreset = draft.inferOpenAiAsrPreset()
-            Text(
-                text = "快速预设",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                OpenAiAsrPreset.entries.forEach { preset ->
-                    FilterChip(
-                        selected = activePreset == preset,
-                        onClick = { onUpdateDraft(draft.applyOpenAiAsrPreset(preset)) },
-                        label = { Text(preset.shortName) }
-                    )
-                }
-            }
-            Text(
-                text = "硅基流动 TeleSpeechASR / SenseVoiceSmall 目前免费且国内直连；自建 Faster-Whisper / FunASR 选「自定义/自建」填内网或公网 Base URL 即可（本地地址可不填 Key）。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
             SecretField(
                 value = draft.asrOpenAiApiKey,
                 onValueChange = { onUpdateDraft(draft.copy(asrOpenAiApiKey = it)) },
-                label = "API Key (${activePreset.shortName})",
-                helperText = "若配置与 AI 助教同平台（如硅基流动），可直接填同一个 sk-... 密钥",
+                label = if (activePreset == OpenAiAsrPreset.GROQ_WHISPER_TURBO) {
+                    "Groq API Key"
+                } else {
+                    "硅基流动密钥 (sk-...)"
+                },
+                helperText = "去 cloud.siliconflow.cn 免费申请，若与下方「AI 助教」同平台可直接填同一个密钥",
                 visible = showAsrSecret,
                 onToggleVisible = { showAsrSecret = !showAsrSecret }
             )
-            OutlinedTextField(
-                value = draft.asrOpenAiModel,
-                onValueChange = { onUpdateDraft(draft.copy(asrOpenAiModel = it)) },
-                label = { Text("转写模型 ID") },
-                placeholder = { Text("TeleAI/TeleSpeechASR") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = draft.asrOpenAiBaseUrl,
-                onValueChange = { onUpdateDraft(draft.copy(asrOpenAiBaseUrl = it)) },
-                label = { Text("接口地址 (Base URL)") },
-                placeholder = { Text("https://api.siliconflow.cn/v1") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
 
-        AsrEngineType.DASHSCOPE_QWEN_SEGMENT -> {
-            Text(
-                text = "按有效人声切片调用 qwen3-asr-flash（约 ¥0.79/h，新人送 10h），国内直连且支持课前热词上下文。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            SecretField(
-                value = draft.asrDashScopeApiKey,
-                onValueChange = { onUpdateDraft(draft.copy(asrDashScopeApiKey = it)) },
-                label = "阿里云百炼 API Key",
-                helperText = "来自阿里云百炼控制台 (bailian.console.aliyun.com)",
-                visible = showAsrSecret,
-                onToggleVisible = { showAsrSecret = !showAsrSecret }
-            )
-            OutlinedTextField(
-                value = draft.asrDashScopeSegmentModel,
-                onValueChange = { onUpdateDraft(draft.copy(asrDashScopeSegmentModel = it)) },
-                label = { Text("百炼切片模型 ID") },
-                placeholder = { Text("qwen3-asr-flash") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
             SheepExpandableSection(
-                title = "高级接口地址",
-                subtitle = "默认北京地域 compatible-mode/v1"
+                title = "更多选项（切换模型 / Groq / 自建服务）",
+                subtitle = "当前：${activePreset.shortName} · ${draft.asrOpenAiModel.substringAfterLast('/')}"
             ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    OpenAiAsrPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = activePreset == preset,
+                            onClick = { onUpdateDraft(draft.applyOpenAiAsrPreset(preset)) },
+                            label = { Text(preset.shortName) }
+                        )
+                    }
+                }
                 OutlinedTextField(
-                    value = draft.asrDashScopeBaseUrl,
-                    onValueChange = { onUpdateDraft(draft.copy(asrDashScopeBaseUrl = it)) },
-                    label = { Text("百炼 Base URL") },
+                    value = draft.asrOpenAiModel,
+                    onValueChange = { onUpdateDraft(draft.copy(asrOpenAiModel = it)) },
+                    label = { Text("转写模型 ID") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = draft.asrOpenAiBaseUrl,
+                    onValueChange = { onUpdateDraft(draft.copy(asrOpenAiBaseUrl = it)) },
+                    label = { Text("接口地址 (Base URL)") },
+                    placeholder = { Text("自建内网服务可不填密钥") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         }
 
+        AsrEngineType.DASHSCOPE_QWEN_SEGMENT,
         AsrEngineType.DASHSCOPE_REALTIME -> {
-            Text(
-                text = "逐字实时流式识别，支持板书/静默自动断连省流，开口自动重连不吞字。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            val isRealtime = draft.asrEngineType == AsrEngineType.DASHSCOPE_REALTIME
+            SheepSegmentedControl(
+                items = listOf("省钱按句出字 (约 2 毛/半h)", "逐字实时上屏 (约 3 毛/半h)"),
+                selectedIndex = if (isRealtime) 1 else 0,
+                onSelect = { idx ->
+                    onUpdateDraft(
+                        draft.copy(
+                            asrEngineType = if (idx == 1) {
+                                AsrEngineType.DASHSCOPE_REALTIME
+                            } else {
+                                AsrEngineType.DASHSCOPE_QWEN_SEGMENT
+                            }
+                        )
+                    )
+                },
+                modifier = Modifier.fillMaxWidth()
             )
+
             SecretField(
                 value = draft.asrDashScopeApiKey,
                 onValueChange = { onUpdateDraft(draft.copy(asrDashScopeApiKey = it)) },
-                label = "阿里云百炼 API Key",
-                helperText = "来自阿里云百炼控制台 (bailian.console.aliyun.com)",
+                label = "阿里云百炼密钥 (API Key)",
+                helperText = "来自阿里云百炼控制台 (bailian.console.aliyun.com)，新账号通常送 10 小时免费额度",
                 visible = showAsrSecret,
                 onToggleVisible = { showAsrSecret = !showAsrSecret }
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("paraformer-realtime-v2", "qwen3-asr-flash-realtime").forEach { modelId ->
-                    FilterChip(
-                        selected = draft.asrDashScopeRealtimeModel == modelId,
-                        onClick = { onUpdateDraft(draft.copy(asrDashScopeRealtimeModel = modelId)) },
-                        label = { Text(modelId) }
+
+            SheepExpandableSection(
+                title = "高级参数（一般不用改）",
+                subtitle = if (isRealtime) "模型选择、静默省流断连与接口地址" else "模型 ID 与接口地址"
+            ) {
+                if (isRealtime) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("paraformer-realtime-v2", "qwen3-asr-flash-realtime").forEach { modelId ->
+                            FilterChip(
+                                selected = draft.asrDashScopeRealtimeModel == modelId,
+                                onClick = { onUpdateDraft(draft.copy(asrDashScopeRealtimeModel = modelId)) },
+                                label = { Text(modelId) }
+                            )
+                        }
+                    }
+                    IdleDisconnectSlider(
+                        seconds = draft.asrIdleDisconnectSec,
+                        onChange = { onUpdateDraft(draft.copy(asrIdleDisconnectSec = it)) }
+                    )
+                    OutlinedTextField(
+                        value = draft.asrDashScopeWsUrl,
+                        onValueChange = { onUpdateDraft(draft.copy(asrDashScopeWsUrl = it)) },
+                        label = { Text("WebSocket 地址") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = draft.asrDashScopeSegmentModel,
+                        onValueChange = { onUpdateDraft(draft.copy(asrDashScopeSegmentModel = it)) },
+                        label = { Text("百炼模型 ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = draft.asrDashScopeBaseUrl,
+                        onValueChange = { onUpdateDraft(draft.copy(asrDashScopeBaseUrl = it)) },
+                        label = { Text("百炼 Base URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
-            IdleDisconnectSlider(
-                seconds = draft.asrIdleDisconnectSec,
-                onChange = { onUpdateDraft(draft.copy(asrIdleDisconnectSec = it)) }
+        }
+
+        AsrEngineType.LOCAL_OFFLINE -> {
+            LocalOfflineModelCard(
+                localModelState = localModelState,
+                deviceTotalRamGb = deviceTotalRamGb,
+                isRecommendedForLocalModel = isRecommendedForLocalModel,
+                onStartDownload = onStartDownloadLocalModel,
+                onCancelDownload = onCancelDownloadLocalModel,
+                onDeleteModel = onDeleteLocalModel
             )
-            SheepExpandableSection(
-                title = "高级 WebSocket 地址",
-                subtitle = "默认 wss://dashscope.aliyuncs.com/api-ws/v1/inference/"
-            ) {
-                OutlinedTextField(
-                    value = draft.asrDashScopeWsUrl,
-                    onValueChange = { onUpdateDraft(draft.copy(asrDashScopeWsUrl = it)) },
-                    label = { Text("WebSocket 地址") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
         }
 
         AsrEngineType.VOLC_REALTIME -> {
@@ -860,8 +966,8 @@ private fun AsrSheetContent(
                 SecretField(
                     value = draft.asrApiKey,
                     onValueChange = { onUpdateDraft(draft.copy(asrApiKey = it)) },
-                    label = "语音转写密钥 (豆包语音)",
-                    helperText = "用于实时听写老师讲课，来自「豆包语音控制台 -> API Key 管理」",
+                    label = "豆包语音密钥 (X-Api-Key)",
+                    helperText = "来自「豆包语音控制台 -> API Key 管理」，无需额外配置即可使用",
                     visible = showAsrSecret,
                     onToggleVisible = { showAsrSecret = !showAsrSecret }
                 )
@@ -883,22 +989,22 @@ private fun AsrSheetContent(
                 )
             }
 
-            IdleDisconnectSlider(
-                seconds = draft.asrIdleDisconnectSec,
-                onChange = { onUpdateDraft(draft.copy(asrIdleDisconnectSec = it)) }
-            )
-
-            SheepSettingSwitchRow(
-                title = "云端二次重校对",
-                subtitle = "说完一整句后再用高精度模型复核一次，准确率更高",
-                checked = draft.asrEnableNonstream,
-                onCheckedChange = { onUpdateDraft(draft.copy(asrEnableNonstream = it)) }
-            )
-
             SheepExpandableSection(
-                title = "高级语音参数（一般不用改）",
-                subtitle = "切换新旧版鉴权、接口地址与 Resource ID"
+                title = "高级参数（一般不用改）",
+                subtitle = "静默省流断连、新旧版鉴权与接口地址"
             ) {
+                IdleDisconnectSlider(
+                    seconds = draft.asrIdleDisconnectSec,
+                    onChange = { onUpdateDraft(draft.copy(asrIdleDisconnectSec = it)) }
+                )
+
+                SheepSettingSwitchRow(
+                    title = "云端二次重校对",
+                    subtitle = "说完一整句后再用高精度模型复核一次，准确率更高",
+                    checked = draft.asrEnableNonstream,
+                    onCheckedChange = { onUpdateDraft(draft.copy(asrEnableNonstream = it)) }
+                )
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = draft.authMode == AsrAuthMode.SINGLE_KEY,
@@ -927,6 +1033,124 @@ private fun AsrSheetContent(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalOfflineModelCard(
+    localModelState: LocalModelState,
+    deviceTotalRamGb: Int,
+    isRecommendedForLocalModel: Boolean,
+    onStartDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onDeleteModel: () -> Unit
+) {
+    val ramTip = if (deviceTotalRamGb > 0) {
+        if (isRecommendedForLocalModel) {
+            "当前手机约 ${deviceTotalRamGb}GB 内存 · 适合开启本地离线模型"
+        } else {
+            "当前手机约 ${deviceTotalRamGb}GB 内存 · 离线模型约占 600MB 内存，切后台可能被系统回收，更推荐用「免费云端」"
+        }
+    } else {
+        "离线模型运行约占 600MB 内存，建议 12GB 及以上内存机型使用"
+    }
+
+    SheepSurfaceCard(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    ) {
+        Text(
+            text = "SenseVoice 离线语音大模型 (Int8)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = ramTip,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (isRecommendedForLocalModel) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+        )
+
+        when (localModelState) {
+            is LocalModelState.NotDownloaded -> {
+                Button(
+                    onClick = onStartDownload,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("一键下载离线模型（约 220 MB · 无需密钥）")
+                }
+            }
+
+            is LocalModelState.Downloading -> {
+                Text(
+                    text = "正在通过 ${localModelState.mirrorName} 下载：${String.format(Locale.US, "%.1f", localModelState.downloadedMb)} / ${String.format(Locale.US, "%.0f", localModelState.totalMb)} MB",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                LinearProgressIndicator(
+                    progress = { localModelState.progress },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = onCancelDownload,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("取消下载")
+                }
+            }
+
+            is LocalModelState.Ready -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = StatusConnected,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "模型已就绪 (${String.format(Locale.US, "%.0f", localModelState.sizeMb)} MB)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = StatusConnected
+                        )
+                    }
+                    TextButton(onClick = onDeleteModel) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("清理模型")
+                    }
+                }
+            }
+
+            is LocalModelState.Error -> {
+                Text(
+                    text = localModelState.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StatusError
+                )
+                Button(
+                    onClick = onStartDownload,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("重试下载")
+                }
             }
         }
     }

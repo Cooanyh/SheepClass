@@ -6,6 +6,7 @@ import com.sheepclass.app.asr.AsrEngine
 import com.sheepclass.app.asr.AsrEngineEvent
 import com.sheepclass.app.asr.AsrEngineFactory
 import com.sheepclass.app.asr.FinalizedUtterance
+import com.sheepclass.app.asr.LocalModelManager
 import com.sheepclass.app.audio.AudioCaptureEngine
 import com.sheepclass.app.audio.AudioEffectStatus
 import com.sheepclass.app.audio.DspConfig
@@ -21,6 +22,7 @@ import com.sheepclass.app.data.db.SegmentTag
 import com.sheepclass.app.data.db.TeacherQuestionEntity
 import com.sheepclass.app.data.db.TranscriptSegmentEntity
 import com.sheepclass.app.data.prefs.AppSettings
+import com.sheepclass.app.data.prefs.AsrEngineType
 import com.sheepclass.app.data.prefs.SettingsRepository
 import com.sheepclass.app.llm.ClassroomAiAssistant
 import com.sheepclass.app.llm.TranscriptRefiner
@@ -81,7 +83,8 @@ class ClassroomSessionController(
     private val classroomAiAssistant: ClassroomAiAssistant,
     private val okHttpClient: OkHttpClient,
     private val httpOkHttpClient: OkHttpClient = okHttpClient,
-    private val usageCostTracker: UsageCostTracker? = null
+    private val usageCostTracker: UsageCostTracker? = null,
+    private val localModelManager: LocalModelManager? = null
 ) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val frameDispatcher = Dispatchers.Default.limitedParallelism(1)
@@ -152,6 +155,13 @@ class ClassroomSessionController(
 
         val settings = settingsRepository.getCurrentSettings()
         latestSettings = settings
+
+        if (settings.asrEngineType == AsrEngineType.LOCAL_OFFLINE && localModelManager?.isModelReady() != true) {
+            _runtimeState.update {
+                it.copy(errorMessage = "请先在「设置 -> 语音转写」中下载本地离线模型")
+            }
+            return@withLock
+        }
 
         if (!settings.hasValidAsrCredentials()) {
             _runtimeState.update {
@@ -525,7 +535,8 @@ class ClassroomSessionController(
         val engine = AsrEngineFactory.create(
             engineType = settings.asrEngineType,
             wsOkHttpClient = okHttpClient,
-            httpOkHttpClient = httpOkHttpClient
+            httpOkHttpClient = httpOkHttpClient,
+            localModelManager = localModelManager
         )
         activeAsrEngine = engine
         engineStateJob = ioScope.launch {

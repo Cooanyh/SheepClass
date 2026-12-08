@@ -18,6 +18,10 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {
@@ -27,20 +31,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-        }
-    }
-
-    flavorDimensions += "env"
-    productFlavors {
-        create("prod") {
-            dimension = "env"
-            resValue("string", "app_name", "绵羊课堂")
-        }
-        create("dev") {
-            dimension = "env"
-            applicationIdSuffix = ".dev"
-            versionNameSuffix = "-dev"
-            resValue("string", "app_name", "绵羊课堂 Dev")
         }
     }
 
@@ -61,6 +51,9 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+        jniLibs {
+            pickFirsts += "**/libonnxruntime.so"
         }
     }
 }
@@ -100,8 +93,9 @@ dependencies {
     ksp("androidx.room:room-compiler:2.7.0")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
-    // On-device Silero VAD
+    // On-device Silero VAD & optional Sherpa-ONNX offline ASR
     implementation("com.github.gkonovalov.android-vad:silero:2.0.6")
+    implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"))
 
     // Unit Testing
     testImplementation("junit:junit:4.13.2")

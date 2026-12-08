@@ -6,10 +6,11 @@ enum class AsrAuthMode(val displayName: String) {
 }
 
 enum class AsrEngineType(val displayName: String, val shortName: String, val badge: String) {
-    OPENAI_AUDIO_SEGMENT("切片转写 (OpenAI 兼容)", "OpenAI 切片", "¥0~0.15/半h"),
-    DASHSCOPE_QWEN_SEGMENT("切片转写 (百炼 Qwen3-ASR)", "百炼切片", "~¥0.20/半h"),
-    DASHSCOPE_REALTIME("实时流式 (阿里云百炼)", "百炼流式", "~¥0.35/半h"),
-    VOLC_REALTIME("实时流式 (火山豆包)", "火山流式", "按量计费")
+    OPENAI_AUDIO_SEGMENT("免费云端 (推荐)", "免费云端", "0 元 · 不占内存"),
+    DASHSCOPE_QWEN_SEGMENT("高精度云端 (按句)", "高精度云端", "约 2 毛/半h"),
+    DASHSCOPE_REALTIME("高精度云端 (实时)", "高精度云端", "约 3 毛/半h"),
+    LOCAL_OFFLINE("本地离线模型", "本地离线", "0 元 · 免联网"),
+    VOLC_REALTIME("火山豆包", "火山豆包", "原版流式")
 }
 
 enum class OpenAiAsrPreset(
@@ -126,6 +127,7 @@ data class AppSettings(
                     asrDashScopeWsUrl.isNotBlank() &&
                     asrDashScopeRealtimeModel.isNotBlank()
             }
+            AsrEngineType.LOCAL_OFFLINE -> true
             AsrEngineType.VOLC_REALTIME -> when (authMode) {
                 AsrAuthMode.SINGLE_KEY -> asrApiKey.isNotBlank()
                 AsrAuthMode.LEGACY_DUAL_KEY -> asrAppKey.isNotBlank() && asrAccessKey.isNotBlank()
@@ -154,6 +156,7 @@ data class AppSettings(
                     0.0144f
                 }
             }
+            AsrEngineType.LOCAL_OFFLINE -> 0.0f
             AsrEngineType.VOLC_REALTIME -> asrPricePerMinuteCny.coerceAtLeast(0f)
         }
     }
@@ -169,6 +172,7 @@ data class AppSettings(
         }
         AsrEngineType.DASHSCOPE_QWEN_SEGMENT,
         AsrEngineType.DASHSCOPE_REALTIME -> "dashscope_asr"
+        AsrEngineType.LOCAL_OFFLINE -> "local_sensevoice"
         AsrEngineType.VOLC_REALTIME -> "volcengine_asr"
     }
 
@@ -179,6 +183,7 @@ data class AppSettings(
             asrDashScopeSegmentModel.trim().ifBlank { DEFAULT_DASHSCOPE_SEGMENT_MODEL }
         AsrEngineType.DASHSCOPE_REALTIME ->
             asrDashScopeRealtimeModel.trim().ifBlank { DEFAULT_DASHSCOPE_REALTIME_MODEL }
+        AsrEngineType.LOCAL_OFFLINE -> "SenseVoice 离线"
         AsrEngineType.VOLC_REALTIME ->
             asrResourceId.trim().ifBlank { "豆包流式 ASR" }
     }

@@ -1,6 +1,7 @@
 package com.sheepclass.app
 
 import android.app.Application
+import com.sheepclass.app.asr.LocalModelManager
 import com.sheepclass.app.data.ClassroomRepository
 import com.sheepclass.app.data.CostCategory
 import com.sheepclass.app.data.UsageCostTracker
@@ -65,6 +66,7 @@ class AppContainer(application: Application) {
     val llmModelClient = LlmModelClient(llmOkHttpClient)
     val onlinePricingClient = OnlinePricingClient(llmOkHttpClient)
     val appUpdateManager = AppUpdateManager(llmOkHttpClient)
+    val localModelManager = LocalModelManager(application.applicationContext, llmOkHttpClient)
 
     val sessionController: ClassroomSessionController = ClassroomSessionController(
         appContext = application.applicationContext,
@@ -74,7 +76,8 @@ class AppContainer(application: Application) {
         classroomAiAssistant = classroomAiAssistant,
         okHttpClient = okHttpClient,
         httpOkHttpClient = llmOkHttpClient,
-        usageCostTracker = usageCostTracker
+        usageCostTracker = usageCostTracker,
+        localModelManager = localModelManager
     )
 }
 

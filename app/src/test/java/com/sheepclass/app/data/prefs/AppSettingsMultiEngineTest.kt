@@ -1,5 +1,6 @@
 package com.sheepclass.app.data.prefs
 
+import com.sheepclass.app.asr.LocalOfflineAsrEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -39,6 +40,18 @@ class AppSettingsMultiEngineTest {
             asrDashScopeApiKey = ""
         )
         assertFalse(dashRealtimeBlank.hasValidAsrCredentials())
+
+        val localOffline = AppSettings(asrEngineType = AsrEngineType.LOCAL_OFFLINE)
+        assertTrue(localOffline.hasValidAsrCredentials())
+        assertEquals(0.0f, localOffline.effectiveAsrPricePerMinuteCny(), 1e-6f)
+        assertEquals("local_sensevoice", localOffline.activeAsrProviderId())
+
+        // Verify 16-bit LE PCM conversion to normalized floats
+        val pcm = byteArrayOf(0x00, 0x40, 0x00, 0xC0.toByte()) // +16384, -16384
+        val floats = LocalOfflineAsrEngine.pcm16LeBytesToNormalizedFloats(pcm)
+        assertEquals(2, floats.size)
+        assertEquals(0.5f, floats[0], 1e-5f)
+        assertEquals(-0.5f, floats[1], 1e-5f)
     }
 
     @Test

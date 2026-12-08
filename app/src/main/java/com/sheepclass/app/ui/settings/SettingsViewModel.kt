@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.sheepclass.app.AppContainer
+import com.sheepclass.app.asr.LocalModelManager
+import com.sheepclass.app.asr.LocalModelState
 import com.sheepclass.app.data.prefs.AppSettings
 import com.sheepclass.app.data.prefs.LlmProviderCatalog
 import com.sheepclass.app.data.prefs.SettingsRepository
@@ -31,8 +33,17 @@ data class LlmProbeUiState(
 
 class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
-    private val llmModelClient: LlmModelClient
+    private val llmModelClient: LlmModelClient,
+    private val localModelManager: LocalModelManager
 ) : ViewModel() {
+
+    val localModelState: StateFlow<LocalModelState> = localModelManager.state
+    val deviceTotalRamGb: Int = localModelManager.getDeviceTotalRamGb()
+    val isRecommendedForLocalModel: Boolean = localModelManager.isRecommendedDevice()
+
+    fun startLocalModelDownload() = localModelManager.startDownload()
+    fun cancelLocalModelDownload() = localModelManager.cancelDownload()
+    fun deleteLocalModel() = localModelManager.deleteModel()
 
     val savedSettings: StateFlow<AppSettings> = settingsRepository.settingsFlow
         .stateIn(
@@ -168,7 +179,8 @@ class SettingsViewModel(
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return SettingsViewModel(
                 settingsRepository = container.settingsRepository,
-                llmModelClient = container.llmModelClient
+                llmModelClient = container.llmModelClient,
+                localModelManager = container.localModelManager
             ) as T
         }
     }
