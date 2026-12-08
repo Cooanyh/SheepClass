@@ -123,6 +123,7 @@ import com.sheepclass.app.RecordingState
 import com.sheepclass.app.asr.AsrConnectionState
 import com.sheepclass.app.data.ClassroomRepository
 import com.sheepclass.app.data.db.TranscriptSegmentEntity
+import com.sheepclass.app.data.prefs.AsrEngineType
 import com.sheepclass.app.ui.theme.StatusConnected
 import com.sheepclass.app.ui.theme.StatusConnecting
 import com.sheepclass.app.ui.theme.StatusDisconnected
@@ -241,13 +242,10 @@ fun ClassroomScreen(
         modifier = Modifier.padding(bottom = 94.dp),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            val (statusColor, statusLabel) = when (uiState.runtime.connectionState) {
-                AsrConnectionState.CONNECTED -> StatusConnected to "火山语音已连接"
-                AsrConnectionState.CONNECTING -> StatusConnecting to "正在连接语音服务…"
-                AsrConnectionState.RECONNECTING -> StatusConnecting to "断线自动重连中（音频已缓存）"
-                AsrConnectionState.ERROR -> StatusError to "连接异常"
-                AsrConnectionState.DISCONNECTED -> StatusDisconnected to "未连接"
-            }
+            val (statusColor, statusLabel) = formatAsrStatusBadge(
+                engineType = uiState.settings.asrEngineType,
+                state = uiState.runtime.connectionState
+            )
             val fullSubtitle = if (uiState.runtime.refiningCount > 0) {
                 "$statusLabel · AI 校对中"
             } else {
@@ -719,16 +717,11 @@ fun ClassroomScreen(
 
 @Composable
 private fun ConnectionStatusRow(
+    engineType: AsrEngineType,
     state: AsrConnectionState,
     refiningCount: Int
 ) {
-    val (dotColor, label) = when (state) {
-        AsrConnectionState.CONNECTED -> StatusConnected to "火山 ASR 已连接"
-        AsrConnectionState.CONNECTING -> StatusConnecting to "正在连接火山 ASR…"
-        AsrConnectionState.RECONNECTING -> StatusConnecting to "断线自动重连中（音频已缓存）"
-        AsrConnectionState.ERROR -> StatusError to "连接异常"
-        AsrConnectionState.DISCONNECTED -> StatusDisconnected to "未连接"
-    }
+    val (dotColor, label) = formatAsrStatusBadge(engineType, state)
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
@@ -751,6 +744,30 @@ private fun ConnectionStatusRow(
                 color = MaterialTheme.colorScheme.primary
             )
         }
+    }
+}
+
+private fun formatAsrStatusBadge(
+    engineType: AsrEngineType,
+    state: AsrConnectionState
+): Pair<Color, String> {
+    return when (state) {
+        AsrConnectionState.CONNECTED -> StatusConnected to when (engineType) {
+            AsrEngineType.OPENAI_AUDIO_SEGMENT -> "免费云端已就绪"
+            AsrEngineType.DASHSCOPE_QWEN_SEGMENT -> "百炼切片已就绪"
+            AsrEngineType.DASHSCOPE_REALTIME -> "百炼流式已连接"
+            AsrEngineType.LOCAL_OFFLINE -> "本地离线已就绪"
+            AsrEngineType.VOLC_REALTIME -> "火山语音已连接"
+        }
+
+        AsrConnectionState.CONNECTING -> StatusConnecting to when (engineType) {
+            AsrEngineType.LOCAL_OFFLINE -> "正在加载本地离线模型…"
+            else -> "正在连接${engineType.shortName}…"
+        }
+
+        AsrConnectionState.RECONNECTING -> StatusConnecting to "断线自动重连中（音频已缓存）"
+        AsrConnectionState.ERROR -> StatusError to "连接异常"
+        AsrConnectionState.DISCONNECTED -> StatusDisconnected to "未连接"
     }
 }
 

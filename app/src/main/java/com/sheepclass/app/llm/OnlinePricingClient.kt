@@ -38,6 +38,10 @@ class OnlinePricingClient(
             return@withContext OnlinePricingResult.Error("请先在设置中选定当前使用的模型，再联网获取单价")
         }
 
+        matchKnownDomesticModelPricing(providerId, cleanModel)?.let { localMatch ->
+            return@withContext OnlinePricingResult.Success(localMatch)
+        }
+
         coroutineScope {
             val rateDeferred = async { fetchUsdToCnyRate() }
             val modelsJsonDeferred = async { fetchOpenRouterModelsJson() }
@@ -93,6 +97,31 @@ class OnlinePricingClient(
         private val json = Json {
             ignoreUnknownKeys = true
             isLenient = true
+        }
+
+        fun matchKnownDomesticModelPricing(
+            providerId: String,
+            modelId: String
+        ): OnlineModelPricingMatch? {
+            val lower = modelId.trim().lowercase(Locale.US)
+            val leaf = lower.substringAfterLast('/')
+            val isSiliconFree = providerId == "siliconflow" && (
+                leaf == "qwen2.5-7b-instruct" ||
+                    leaf == "qwen2.5-coder-7b-instruct" ||
+                    leaf == "glm-4-9b-chat" ||
+                    leaf == "internlm2_5-7b-chat" ||
+                    leaf == "qwen3-8b"
+                )
+            val isZhipuFree = providerId == "zhipu" && (leaf == "glm-4-flash" || leaf == "glm-4-flash-250414")
+            if (isSiliconFree || isZhipuFree) {
+                return OnlineModelPricingMatch(
+                    matchedModelId = "$providerId/$leaf (官方免费档)",
+                    inputPricePerMillionCny = 0.0f,
+                    outputPricePerMillionCny = 0.0f,
+                    usdToCnyRate = DEFAULT_USD_TO_CNY
+                )
+            }
+            return null
         }
 
         fun parseUsdToCnyRate(rawJson: String): Double? {

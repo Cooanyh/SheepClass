@@ -152,9 +152,21 @@ class CostViewModel(
         _selectedRange.value = range
     }
 
-    fun updatePricing(asrPerMin: Float, llmInPerM: Float, llmOutPerM: Float) {
+    fun updatePricing(
+        asrPerMin: Float,
+        llmInPerM: Float,
+        llmOutPerM: Float,
+        refineInPerM: Float? = null,
+        refineOutPerM: Float? = null
+    ) {
         viewModelScope.launch {
-            settingsRepository.updateCostPricing(asrPerMin, llmInPerM, llmOutPerM)
+            settingsRepository.updateCostPricing(
+                asrPricePerMinuteCny = asrPerMin,
+                llmInputPricePerMillionCny = llmInPerM,
+                llmOutputPricePerMillionCny = llmOutPerM,
+                refineLlmInputPricePerMillionCny = refineInPerM,
+                refineLlmOutputPricePerMillionCny = refineOutPerM
+            )
         }
     }
 
@@ -165,39 +177,87 @@ class CostViewModel(
     }
 
     fun fetchOnlinePricing(
-        onApplied: (inputPerMillionCny: Float, outputPerMillionCny: Float) -> Unit
+        onApplied: (
+            asrPerMinCny: Float,
+            inputPerMillionCny: Float,
+            outputPerMillionCny: Float,
+            refineInPerMillionCny: Float?,
+            refineOutPerMillionCny: Float?
+        ) -> Unit
     ) {
         if (_pricingFetchState.value.isFetching) return
         val currentSettings = uiState.value.settings
+        val recommendedAsrPrice = currentSettings.effectiveAsrPricePerMinuteCny()
         viewModelScope.launch {
             _pricingFetchState.update {
                 OnlinePricingFetchState(isFetching = true, message = null, isError = false)
             }
-            when (val res = onlinePricingClient.fetchOnlinePricing(
-                providerId = currentSettings.llmProviderId,
-                modelId = currentSettings.llmModel
-            )) {
-                is OnlinePricingResult.Success -> {
-                    val m = res.match
-                    _pricingFetchState.update {
-                        OnlinePricingFetchState(
-                            isFetching = false,
-                            message = "已匹配 ${m.matchedModelId}（汇率 ${String.format(java.util.Locale.US, "%.2f", m.usdToCnyRate)}）",
-                            isError = false
-                        )
-                    }
-                    onApplied(m.inputPricePerMillionCny, m.outputPricePerMillionCny)
-                }
+            val assistantRes = if (currentSettings.llmModel.isNotBlank()) {
+                onlinePricingClient.fetchOnlinePricing(
+                    providerId = currentSettings.llmProviderId,
+                    modelId = currentSettings.llmModel
+                )
+            } else {
+                null
+            }
 
-                is OnlinePricingResult.Error -> {
-                    _pricingFetchState.update {
-                        OnlinePricingFetchState(
-                            isFetching = false,
-                            message = res.message,
-                            isError = true
-                        )
-                    }
+            val refineRes = if (currentSettings.refineLlmSeparate && currentSettings.refineLlmModel.isNotBlank()) {
+                onlinePricingClient.fetchOnlinePricing(
+                    providerId = currentSettings.refineLlmProviderId,
+                    modelId = currentSettings.refineLlmModel
+                )
+            } else {
+                null
+            }
+
+            val assistantMatch = (assistantRes as? OnlinePricingResult.Success)?.match
+            val refineMatch = (refineRes as? OnlinePricingResult.Success)?.match
+
+            val statusNotes = buildList {
+                add("语音(${currentSettings.asrEngineType.shortName}): ¥${String.format(java.util.Locale.US, "%.4f", recommendedAsrPrice)}/分")
+                if (assistantMatch != null) {
+                    add("助教: ${assistantMatch.matchedModelId}")
                 }
+                if (refineMatch != null) {
+                    add("精修: ${refineMatch.matchedModelId}")
+                }
+            }
+
+            if (assistantMatch != null || refineMatch != null || assistantRes == null) {
+                val exchangeNote = assistantMatch?.usdToCnyRate ?: refineMatch?.usdToCnyRate
+                val rateLabel = if (exchangeNote != null) " · 汇率 ${String.format(java.util.Locale.US, "%.2f", exchangeNote)}" else ""
+                _pricingFetchState.update {
+                    OnlinePricingFetchState(
+                        isFetching = false,
+                        message = statusNotes.joinToString(" | ") + rateLabel,
+                        isError = false
+                    )
+                }
+                onApplied(
+                    recommendedAsrPrice,
+                    assistantMatch?.inputPricePerMillionCny ?: currentSettings.llmInputPricePerMillionCny,
+                    assistantMatch?.outputPricePerMillionCny ?: currentSettings.llmOutputPricePerMillionCny,
+                    refineMatch?.inputPricePerMillionCny,
+                    refineMatch?.outputPricePerMillionCny
+                )
+            } else {
+                val errMsg = (assistantRes as? OnlinePricingResult.Error)?.message
+                    ?: (refineRes as? OnlinePricingResult.Error)?.message
+                    ?: "未匹配到公开价目表"
+                _pricingFetchState.update {
+                    OnlinePricingFetchState(
+                        isFetching = false,
+                        message = "已同步当前语音单价（¥${String.format(java.util.Locale.US, "%.4f", recommendedAsrPrice)}/分）；$errMsg",
+                        isError = true
+                    )
+                }
+                onApplied(
+                    recommendedAsrPrice,
+                    currentSettings.llmInputPricePerMillionCny,
+                    currentSettings.llmOutputPricePerMillionCny,
+                    null,
+                    null
+                )
             }
         }
     }

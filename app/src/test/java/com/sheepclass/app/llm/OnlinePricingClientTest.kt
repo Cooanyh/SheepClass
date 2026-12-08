@@ -58,4 +58,14 @@ class OnlinePricingClientTest {
             )
         )
     }
+
+    @Test
+    fun matchesKnownDomesticFreeModelsAtZeroPrice() {
+        val sf = OnlinePricingClient.matchKnownDomesticModelPricing("siliconflow", "Qwen/Qwen2.5-7B-Instruct")
+        assertEquals(0.0f, sf!!.inputPricePerMillionCny, 1e-6f)
+        assertEquals(0.0f, sf.outputPricePerMillionCny, 1e-6f)
+
+        val zhipu = OnlinePricingClient.matchKnownDomesticModelPricing("zhipu", "glm-4-flash")
+        assertEquals(0.0f, zhipu!!.inputPricePerMillionCny, 1e-6f)
+    }
 }

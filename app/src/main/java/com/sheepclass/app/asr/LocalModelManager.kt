@@ -2,6 +2,10 @@ package com.sheepclass.app.asr
 
 import android.app.ActivityManager
 import android.content.Context
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +45,10 @@ class LocalModelManager(
 ) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var downloadJob: Job? = null
+    private val recognizerLock = Any()
+
+    @Volatile
+    private var cachedRecognizer: OfflineRecognizer? = null
 
     val modelDir: File = File(context.applicationContext.filesDir, "asr_models/sensevoice-int8")
     val modelFile: File = File(modelDir, "model.int8.onnx")
@@ -150,10 +158,47 @@ class LocalModelManager(
 
     fun deleteModel() {
         cancelDownload()
+        releaseCachedRecognizer()
         runCatching { modelFile.delete() }
         runCatching { tokensFile.delete() }
         cleanupTempFiles()
         _state.value = LocalModelState.NotDownloaded
+    }
+
+    fun getOrCreateRecognizer(): OfflineRecognizer {
+        cachedRecognizer?.let { return it }
+        synchronized(recognizerLock) {
+            cachedRecognizer?.let { return it }
+            val senseVoiceConfig = OfflineSenseVoiceModelConfig(
+                model = modelFile.absolutePath,
+                language = "auto",
+                useInverseTextNormalization = true
+            )
+            val modelConfig = OfflineModelConfig(
+                senseVoice = senseVoiceConfig,
+                tokens = tokensFile.absolutePath,
+                numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+                debug = false
+            )
+            val config = OfflineRecognizerConfig(modelConfig = modelConfig)
+            return OfflineRecognizer(assetManager = null, config = config).also {
+                cachedRecognizer = it
+            }
+        }
+    }
+
+    fun preloadIfReady() {
+        if (!isModelReady() || cachedRecognizer != null) return
+        ioScope.launch(Dispatchers.Default) {
+            runCatching { getOrCreateRecognizer() }
+        }
+    }
+
+    fun releaseCachedRecognizer() {
+        synchronized(recognizerLock) {
+            runCatching { cachedRecognizer?.release() }
+            cachedRecognizer = null
+        }
     }
 
     private fun cleanupTempFiles() {

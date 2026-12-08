@@ -142,6 +142,9 @@ interface ClassroomDao {
     @Query("SELECT * FROM usage_cost_records ORDER BY createdAt DESC, id DESC")
     fun observeAllUsageCostRecords(): Flow<List<UsageCostRecordEntity>>
 
+    @Query("DELETE FROM usage_cost_records WHERE id NOT IN (SELECT id FROM usage_cost_records ORDER BY createdAt DESC, id DESC LIMIT :maxKeep)")
+    suspend fun pruneOldUsageCostRecords(maxKeep: Int)
+
     @Query("DELETE FROM usage_cost_records")
     suspend fun clearAllUsageCostRecords()
 }

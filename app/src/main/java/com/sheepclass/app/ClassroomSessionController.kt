@@ -308,6 +308,7 @@ class ClassroomSessionController(
             flushPendingRefinementBatch(sessionId)
             launchPostClassSummaryIfEnabled(sessionId)
         }
+        localModelManager?.releaseCachedRecognizer()
 
         _runtimeState.update {
             it.copy(
@@ -485,6 +486,7 @@ class ClassroomSessionController(
             lifecycleMutex.withLock {
                 stopCapturePipelineLocked()
                 releaseAsrEngine()
+                localModelManager?.releaseCachedRecognizer()
                 vadGatekeeper?.close()
                 vadGatekeeper = null
                 RecordingForegroundService.stop(appContext)

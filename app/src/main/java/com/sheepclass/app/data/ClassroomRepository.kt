@@ -217,7 +217,9 @@ class ClassroomRepository(
 
     suspend fun insertUsageCostRecord(record: com.sheepclass.app.data.db.UsageCostRecordEntity): Long =
         withContext(Dispatchers.IO) {
-            dao.insertUsageCostRecord(record)
+            val id = dao.insertUsageCostRecord(record)
+            dao.pruneOldUsageCostRecords(MAX_USAGE_COST_RECORDS)
+            id
         }
 
     suspend fun clearAllUsageCostRecords() = withContext(Dispatchers.IO) {
@@ -371,5 +373,7 @@ class ClassroomRepository(
             val seconds = totalSeconds % 60L
             return String.format(Locale.US, "%02d:%02d", minutes, seconds)
         }
+
+        const val MAX_USAGE_COST_RECORDS = 200
     }
 }

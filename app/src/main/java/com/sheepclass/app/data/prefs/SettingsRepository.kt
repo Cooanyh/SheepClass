@@ -150,12 +150,20 @@ class SettingsRepository(context: Context) {
     suspend fun updateCostPricing(
         asrPricePerMinuteCny: Float,
         llmInputPricePerMillionCny: Float,
-        llmOutputPricePerMillionCny: Float
+        llmOutputPricePerMillionCny: Float,
+        refineLlmInputPricePerMillionCny: Float? = null,
+        refineLlmOutputPricePerMillionCny: Float? = null
     ) = withContext(Dispatchers.IO) {
         dataStore.edit { prefs ->
             prefs[Keys.ASR_PRICE_PER_MIN_CNY] = asrPricePerMinuteCny.coerceAtLeast(0f)
             prefs[Keys.LLM_INPUT_PRICE_PER_M_CNY] = llmInputPricePerMillionCny.coerceAtLeast(0f)
             prefs[Keys.LLM_OUTPUT_PRICE_PER_M_CNY] = llmOutputPricePerMillionCny.coerceAtLeast(0f)
+            if (refineLlmInputPricePerMillionCny != null) {
+                prefs[Keys.REFINE_LLM_INPUT_PRICE_PER_M_CNY] = refineLlmInputPricePerMillionCny.coerceAtLeast(0f)
+            }
+            if (refineLlmOutputPricePerMillionCny != null) {
+                prefs[Keys.REFINE_LLM_OUTPUT_PRICE_PER_M_CNY] = refineLlmOutputPricePerMillionCny.coerceAtLeast(0f)
+            }
         }
         Unit
     }

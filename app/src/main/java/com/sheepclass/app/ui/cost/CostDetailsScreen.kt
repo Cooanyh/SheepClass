@@ -313,7 +313,7 @@ fun CostDetailsScreen(
 
                 item(key = "records_header") {
                     SheepSectionHeader(
-                        title = "消费明细 (${uiState.filteredRecords.size})",
+                        title = "消费明细 (${uiState.filteredRecords.size} · 自动保留最近 ${ClassroomRepository.MAX_USAGE_COST_RECORDS} 条)",
                         icon = Icons.Rounded.GraphicEq
                     )
                 }
@@ -327,14 +327,18 @@ fun CostDetailsScreen(
 
     if (showPricingSheet) {
         CostPricingSheet(
+            asrLabel = "${uiState.settings.asrEngineType.shortName} · ${uiState.settings.activeAsrModelLabel()}",
             activeModelLabel = uiState.settings.activeLlmBadgeLabel(),
-            asrPrice = uiState.settings.asrPricePerMinuteCny,
+            refineModelLabel = if (uiState.settings.refineLlmSeparate) uiState.settings.activeRefineLlmBadgeLabel() else null,
+            asrPrice = uiState.settings.effectiveAsrPricePerMinuteCny(),
             llmInPrice = uiState.settings.llmInputPricePerMillionCny,
             llmOutPrice = uiState.settings.llmOutputPricePerMillionCny,
+            refineInPrice = uiState.settings.refineLlmInputPricePerMillionCny,
+            refineOutPrice = uiState.settings.refineLlmOutputPricePerMillionCny,
             fetchState = pricingFetchState,
             onFetchOnlinePricing = { onApplied -> viewModel.fetchOnlinePricing(onApplied) },
-            onSave = { asr, llmIn, llmOut ->
-                viewModel.updatePricing(asr, llmIn, llmOut)
+            onSave = { asr, llmIn, llmOut, refIn, refOut ->
+                viewModel.updatePricing(asr, llmIn, llmOut, refIn, refOut)
                 Toast.makeText(context, "计费单价已保存（后续调用按新单价计算）", Toast.LENGTH_SHORT).show()
                 viewModel.clearPricingFetchState()
                 showPricingSheet = false
@@ -462,19 +466,25 @@ private fun UsageRecordCard(record: UsageCostRecordEntity) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CostPricingSheet(
+    asrLabel: String,
     activeModelLabel: String,
+    refineModelLabel: String?,
     asrPrice: Float,
     llmInPrice: Float,
     llmOutPrice: Float,
+    refineInPrice: Float,
+    refineOutPrice: Float,
     fetchState: OnlinePricingFetchState,
-    onFetchOnlinePricing: ((Float, Float) -> Unit) -> Unit,
-    onSave: (Float, Float, Float) -> Unit,
+    onFetchOnlinePricing: ((Float, Float, Float, Float?, Float?) -> Unit) -> Unit,
+    onSave: (Float, Float, Float, Float?, Float?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var asrText by remember(asrPrice) { mutableStateOf(asrPrice.toString()) }
     var llmInText by remember(llmInPrice) { mutableStateOf(llmInPrice.toString()) }
     var llmOutText by remember(llmOutPrice) { mutableStateOf(llmOutPrice.toString()) }
+    var refineInText by remember(refineInPrice) { mutableStateOf(refineInPrice.toString()) }
+    var refineOutText by remember(refineOutPrice) { mutableStateOf(refineOutPrice.toString()) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -538,9 +548,12 @@ private fun CostPricingSheet(
             ) {
                 FilledTonalButton(
                     onClick = {
-                        onFetchOnlinePricing { inCny, outCny ->
+                        onFetchOnlinePricing { asrCny, inCny, outCny, refInCny, refOutCny ->
+                            asrText = asrCny.toString()
                             llmInText = inCny.toString()
                             llmOutText = outCny.toString()
+                            if (refInCny != null) refineInText = refInCny.toString()
+                            if (refOutCny != null) refineOutText = refOutCny.toString()
                         }
                     },
                     enabled = !fetchState.isFetching,
@@ -555,7 +568,7 @@ private fun CostPricingSheet(
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (fetchState.isFetching) "正在联网获取公开价目与汇率…" else "联网自动获取当前模型单价 ($activeModelLabel)",
+                        text = if (fetchState.isFetching) "正在联网同步各引擎与模型单价…" else "联网自动同步当前引擎与模型单价",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -581,7 +594,7 @@ private fun CostPricingSheet(
                 OutlinedTextField(
                     value = asrText,
                     onValueChange = { asrText = it },
-                    label = { Text("语音转写单价（元 / 分钟）") },
+                    label = { Text("语音转写单价 ($asrLabel · 元/分钟)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -589,7 +602,7 @@ private fun CostPricingSheet(
                 OutlinedTextField(
                     value = llmInText,
                     onValueChange = { llmInText = it },
-                    label = { Text("大模型输入单价（元 / 百万 Tokens）") },
+                    label = { Text("AI 助教输入 ($activeModelLabel · 元/百万 Tokens)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -597,11 +610,29 @@ private fun CostPricingSheet(
                 OutlinedTextField(
                     value = llmOutText,
                     onValueChange = { llmOutText = it },
-                    label = { Text("大模型输出单价（元 / 百万 Tokens）") },
+                    label = { Text("AI 助教输出 ($activeModelLabel · 元/百万 Tokens)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (refineModelLabel != null) {
+                    OutlinedTextField(
+                        value = refineInText,
+                        onValueChange = { refineInText = it },
+                        label = { Text("字幕精修输入 ($refineModelLabel · 元/百万 Tokens)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = refineOutText,
+                        onValueChange = { refineOutText = it },
+                        label = { Text("字幕精修输出 ($refineModelLabel · 元/百万 Tokens)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 Text(
                     text = "注：若大模型接口返回了真实 usage.prompt_tokens / completion_tokens，系统会优先按真实 Token 计费；否则按字符数自动估算。",
                     style = MaterialTheme.typography.bodySmall,
@@ -620,7 +651,9 @@ private fun CostPricingSheet(
                         val asrVal = asrText.toFloatOrNull() ?: asrPrice
                         val inVal = llmInText.toFloatOrNull() ?: llmInPrice
                         val outVal = llmOutText.toFloatOrNull() ?: llmOutPrice
-                        onSave(asrVal, inVal, outVal)
+                        val refInVal = if (refineModelLabel != null) refineInText.toFloatOrNull() ?: refineInPrice else null
+                        val refOutVal = if (refineModelLabel != null) refineOutText.toFloatOrNull() ?: refineOutPrice else null
+                        onSave(asrVal, inVal, outVal, refInVal, refOutVal)
                     },
                     shape = CircleShape,
                     modifier = Modifier
