@@ -10,3 +10,11 @@
 .cxx/
 *.jks
 *.keystore
+*.apk
+.env
+.env.*
+node_modules/
+stackbricks_manifest.json
+docs/
+website/
+mascot-preview/
